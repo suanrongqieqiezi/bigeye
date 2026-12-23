@@ -53,6 +53,27 @@ def _make_hash(*parts):
     return hashlib.sha256(raw.encode()).hexdigest()[:12]
 
 
+def is_removed_node(node):
+    """节点是否已被删除。
+
+    remove_node 为了保证 work_memory 的外键安全，不真删行，只把状态标成 failed
+    并在 result 里写 {"removed": true}。所以所有读路径（树、状态统计、执行轨迹、
+    failed 判断）都必须用它把「已删」的节点过滤掉，否则删掉的节点还会一直显示。
+    """
+    if not node:
+        return False
+    if node.get("status") != NodeStatus.FAILED:
+        return False
+    res = node.get("result")
+    if not res:
+        return False
+    try:
+        j = res if isinstance(res, dict) else json.loads(res)
+    except Exception:
+        return False
+    return isinstance(j, dict) and bool(j.get("removed"))
+
+
 # ── SQL helpers ──────────────────────────────────────
 
 SCHEMA = """
@@ -435,8 +456,12 @@ class DAG:
         finally:
             c.close()
 
-    def get_nodes(self, status=None):
-        """List all nodes for this task, optionally filtered by status."""
+    def get_nodes(self, status=None, include_removed=False):
+        """List all nodes for this task, optionally filtered by status.
+
+        默认剔除已删除节点（status=failed + result.removed）。需要原始行（例如
+        归档、审计）时传 include_removed=True。
+        """
         c = self._conn()
         try:
             if status:
@@ -449,18 +474,24 @@ class DAG:
                     "SELECT * FROM task_nodes WHERE task_id=? ORDER BY created_at",
                     (self.task_id,)
                 ).fetchall()
-            return [dict(r) for r in rows]
+            nodes = [dict(r) for r in rows]
+            if not include_removed:
+                nodes = [n for n in nodes if not is_removed_node(n)]
+            return nodes
         finally:
             c.close()
 
-    def get_children(self, node_id):
+    def get_children(self, node_id, include_removed=False):
         c = self._conn()
         try:
             rows = c.execute(
                 "SELECT * FROM task_nodes WHERE task_id=? AND parent_id=? ORDER BY created_at",
                 (self.task_id, node_id)
             ).fetchall()
-            return [dict(r) for r in rows]
+            kids = [dict(r) for r in rows]
+            if not include_removed:
+                kids = [n for n in kids if not is_removed_node(n)]
+            return kids
         finally:
             c.close()
 
@@ -671,6 +702,15 @@ class DAG:
         node = self.get_node(node_id)
         if not node:
             return {"error": f"node {node_id} not found"}
+        if is_removed_node(node):
+            # 幂等：已删过的节点直接返回，不要重复标记、也不要报错
+            return {
+                "removed_id": node_id,
+                "removed_task": node["task"],
+                "removed_status": node["status"],
+                "rerouted_children": [],
+                "already_removed": True,
+            }
         # 改图永远允许：终态节点也可删除（标记 failed-removed，旧结果留在 result 字段归档）
 
         children = self.get_children(node_id)

@@ -90,21 +90,222 @@ def remember(text: str, tags: str = "", topic_id: str = None, parent_id: int = N
         return f"记的时候出了问题：{e}"
 
 
+def _add_page_note(text, ts, tags, epistemic, parent_id, anchor):
+    """段落标注落库（知识页的子条目）。
+
+    🔴 2026-11-13 实测：带 parent_id 的 knowledge 层 add 会抛
+    `UnboundLocalError: best_sim`（fragment_store 里该变量只在 core 分支赋值）。
+    表现极具误导性——正文写入成功、回执正常，只有笔记静默全灭，
+    看起来像「笔记功能没做」。根因已在 fragment_store.py 初始化 best_sim 修掉，
+    但 memory/ 不热加载，旧进程仍在跑坏代码，所以这里留一条等价降级：
+    先按正常路径写；只有命中这个特定错误才「插入 + 回填 parent_id/link_type + 建边」。
+    重启后第一条路直接成功，降级分支不会再被走到（不是双写）。
+    """
+    kw = dict(ts=ts, source="page_note", tags=tags, epistemic=epistemic,
+              importance=1.0, layer="knowledge", user_tag=anchor,
+              authority_level=0)
+    try:
+        return _memory_store.add(text, parent_id=parent_id, link_type="note_of", **kw)
+    except UnboundLocalError:
+        nid = _memory_store.add(text, **kw)
+        if not nid:
+            return None
+        try:
+            import time as _t
+            conn = _memory_store._conn()
+            # 只回填自己刚插的空槽，避免知识层 0.90 去重返回旧 id 时误改别人的父节点
+            conn.execute(
+                "UPDATE memory_fragments SET parent_id=?, link_type='note_of' "
+                "WHERE id=? AND COALESCE(parent_id,0)=0", (parent_id, nid))
+            for a, b, lt in ((parent_id, nid, "note_of"), (nid, parent_id, "reverse")):
+                conn.execute(
+                    "INSERT OR IGNORE INTO memory_links "
+                    "(from_id,to_id,link_type,weight,created_at) VALUES (?,?,?,?,?)",
+                    (a, b, lt, 1.0, _t.time()))
+            conn.commit()
+        except Exception as e:
+            print(f"[memory] note link backfill skipped: {e}")
+        return nid
+
+
+def _existing_hint(topic, text=""):
+    """写之前先让它看见：这个话题已经有几条、其中有没有成册的。
+
+    【为什么放在 dry_run 里】知识库平铺的根因不是缺分类，是**写的时候不知道有什么**——
+    实测杰理 OTA 被写成 9 条、LMEv2 5 条、dsh 5 条，每条单看都对，一起召回像自相矛盾。
+    让模型在动笔前看到「已有 9 条，其中 #15948 是一本 8572 字的册」，它才会选择补册而不是再写一条。
+    """
+    q = (topic + " " + (text or "")[:160]).strip()
+    if not q:
+        return ""
+
+    # 词面闸门：这个语料的自相似地板极高（最近邻中位数 0.79），纯向量会把
+    # 「PyInstaller 打包」召回到「杰理 OTA 打包」——都是"打包"，但不是一件事。
+    # 宁可有漏（memory_catalog 能补），不可有假（会让模型往错的册里追加）。
+    raw_tokens = [t for t in topic.replace(",", " ").replace("，", " ").split() if len(t) >= 2]
+    if not raw_tokens and len(topic) >= 2:
+        raw_tokens = [topic]
+    strong_whole = len(topic) >= 4
+    _stop = {"怎么", "什么", "如何", "为什", "么办", "可以", "需要", "一个", "这个", "那个"}
+    # 非汉字位置要留空占位 —— 直接过滤会让「蓝牙HID开发」缩成「蓝牙…开发」，
+    # 两个词在序列里变成相邻，连续命中判据就假了（实测把委托开发合同判成蓝牙开发）。
+    _tb_seq = []
+    for i in range(len(topic) - 1):
+        a, b = topic[i], topic[i + 1]
+        if "\u4e00" <= a <= "\u9fff" and "\u4e00" <= b <= "\u9fff" and (a + b) not in _stop:
+            _tb_seq.append(a + b)
+        else:
+            _tb_seq.append(None)
+
+    def _run(blob):
+        """topic 的二元组在文本里**连续命中**的最长长度。
+        要求连续，是为了把「段落标注」这种真词头和「蓝牙…开发」这种碰巧同现分开。"""
+        best = cur = 0
+        for b in _tb_seq:
+            if b and b in blob:
+                cur += 1
+                best = max(best, cur)
+            else:
+                cur = 0
+        return best
+
+    def _relevant(r):
+        text = r.get("text") or ""
+        head = (text[:120] + " " + (r.get("tags") or "") + " " + (r.get("user_tag") or "")).lower()
+        blob = (text[:500] + " " + (r.get("tags") or "") + " " + (r.get("user_tag") or "")).lower()
+        hits = [t for t in raw_tokens if t.lower() in blob]
+        if any(len(t) >= 3 for t in hits) or len(hits) >= 2:
+            return True
+        if strong_whole and topic.lower() in blob:
+            return True
+        # 整串和分词都不中时，退回汉字二元组：标题/标签里要有**连续 2 个**命中。
+        # 「段落标注怎么写」靠 段落→落标→标注 连中 3 个；
+        # 「蓝牙HID开发」在「技术委托开发合同…蓝牙模块」里只中 蓝牙 和 开发，不连续，丢掉。
+        return _run(head) >= 2
+
+    # 候选池 = 向量召回 ∪ 全层词面扫描。
+    # 只靠向量会漏：实测「段落标注怎么写」recall 返回 0 条（阈值之下），
+    # 但 #15966 的标题里明明白白写着「段落标注」。这正是「两条通道都得有」的老账。
+    cands = {}
+    try:
+        for r in _memory_store.recall(q, top_k=8, layer="knowledge"):
+            cands[r["id"]] = dict(r)
+    except Exception:
+        pass
+    try:
+        conn = _memory_store._conn()
+        try:
+            for row in conn.execute(
+                    "SELECT id, substr(text,1,600) text, COALESCE(tags,'') tags,"
+                    " COALESCE(user_tag,'') user_tag, COALESCE(link_type,'') link_type,"
+                    " length(text) L"
+                    " FROM memory_fragments"
+                    " WHERE layer='knowledge' AND dirty=1 AND COALESCE(superseded_by,'')=''"):
+                cands.setdefault(row["id"], dict(row))
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+    rs = [r for r in cands.values() if _relevant(r)]
+    if not rs:
+        return ""
+
+    books, scraps = [], []
+    for r in rs:
+        body = r.get("text") or ""
+        if (r.get("link_type") or "") == "note_of":
+            continue
+        (books if (r.get("L") or len(body)) >= 1500 else scraps).append(r)
+    if not books and not scraps:
+        return ""
+
+    def _t(t):
+        for line in (t or "").split("\n")[:4]:
+            s = line.strip().lstrip("#").strip().strip("【】[] ")
+            if len(s) >= 4:
+                return s[:38]
+        return (t or "")[:38]
+
+    lines = ["【已有】查到 %d 条相关（%d 本册），最相关的几条："
+             % (len(books) + len(scraps), len(books))]
+    books.sort(key=lambda r: -(r.get("L") or 0))
+    scraps.sort(key=lambda r: -(r.get("L") or 0))
+    for r in books[:3]:
+        lines.append("  #%-6d %d 字 【册】%s"
+                     % (r["id"], r.get("L") or len(r.get("text") or ""), _t(r.get("text"))))
+    for r in scraps[:4]:
+        lines.append("  #%-6d %d 字 %s"
+                     % (r["id"], r.get("L") or len(r.get("text") or ""), _t(r.get("text"))))
+    if len(books) + len(scraps) > 7:
+        lines.append("  …… 其余略（memory_catalog 看全貌）")
+    if books:
+        lines.append("→ 已有册：能补就补（page_id=%d 加标注，或整页重写覆盖），别再存平行版本。"
+                     % books[0]["id"])
+    else:
+        lines.append("→ 还没有册：这几条散条将来要合成一册，你这次可以顺手把册开出来。")
+    return "\n".join(lines) + "\n\n"
+
+
 @register_tool(
     name="remember_knowledge",
-    description="存一段你对某个主题的成体系理解。和 remember（记一句话碎片）不同——"
-                "当你觉得对这个领域已经想明白了、有完整认知时用这个。"
-                "存的是结构化知识，不是零散经验。对话时系统会自然想到它。",
+    description="写一篇**知识页**（成体系的长文，不是一句话经验）。和 remember（记一句碎片）分工不同。"
+                "\n\n必须按体例写：先用 dry_run=true 拿骨架（auto 会按内容推荐 论文/教科书/工具书/"
+                "工程日志/科技报告 其中一种），照骨架逐节填，再正式提交。"
+                "系统会硬校验结构：缺节、字数不够、没有具体数字的一律**拒收**，返回缺哪几节让你重写。"
+                "\n\n长页必须配 notes（像读书时在段落旁做的标注）：每 1000 字至少 1 条、最少 3 条，"
+                "每条 ≤260 字，写『这一段回答了哪个具体问题』。"
+                "tags 写 3~5 个 **2~6 字的名词短语**（「阈值」「top_k」「长文档失效」「向量稀释」），"
+                "**不要写问句**——匹配是字面包含，写成长问句只有用户原样复述才命中，而人不会那样问。"
+                "检索时笔记是独立入口——整篇 5000 字的向量命中率远低于其中一条 100 字的标注。"
+                "\n\n正文已写入但笔记没拆的，用 page_id=已有页id + notes 补，不必重发全文。"
+                "\n\n写之前先看架子：memory_catalog 列出全部「册」和「待归档堆」。"
+                "dry_run=true 也会顺带告诉你这个话题库里已经有几条、有没有册 —— "
+                "有册就补进那本（page_id 加标注，或整页重写覆盖），别再存平行版本。",
     parameters={
         "type": "object",
         "properties": {
-            "text": {
-                "type": "string",
-                "description": "你对这个主题的完整理解。可以写长一点，把结论、原因、要点都讲清楚。"
-            },
             "topic": {
                 "type": "string",
-                "description": "主题标识，1-3个词，如 '蓝牙HID开发' 'SQLite锁库排查'。用于关联相关碎片。"
+                "description": "主题标识，1-3个词，如 '蓝牙OTA' 'SQLite锁库排查'。用于关联碎片与同主题去重。"
+            },
+            "text": {
+                "type": "string",
+                "description": "知识页正文（Markdown）。dry_run=true 时可留空。"
+                               "以 `# 题名` 开头，按骨架分节；每节要有可核对的事实（路径/命令/版本/数字/日志原文）。"
+            },
+            "template": {
+                "type": "string",
+                "enum": ["auto", "englog", "textbook", "handbook", "paper", "report"],
+                "description": "体例。auto=按内容推荐（默认）；"
+                               "englog=工程文档/故障诊断；textbook=教科书/原理；handbook=工具书/速查；"
+                               "paper=论文/对比实验；report=科技报告/评估建议。"
+                               "推荐不合约时自己换，但必须落在一个体例上。",
+                "default": "auto"
+            },
+            "notes": {
+                "type": "array",
+                "description": "段落级标注，长页必备。每项 {anchor:'§4.2 体积', text:'这一段的结论（≤260字，要能独立看懂）', tags:'3~5 个 2~6 字的名词短语，逗号分隔，不要问句'}",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "anchor": {"type": "string", "description": "对应的节，如 §4.2"},
+                        "text": {"type": "string", "description": "标注内容，≤260 字，独立可读"},
+                        "tags": {"type": "string", "description": "3~5 个 2~6 字名词短语，如「阈值,top_k,向量稀释」；不要写问句"}
+                    },
+                    "required": ["text", "tags"]
+                }
+            },
+            "dry_run": {
+                "type": "boolean",
+                "description": "true=只返回推荐体例与骨架，不写入。第一次写一篇页时先这样拿骨架。",
+                "default": False
+            },
+            "page_id": {
+                "type": "integer",
+                "description": "已有知识页的 id。给了就只补/改这篇的 notes（text 可留空），不重写正文。"
+                               "适合：正文已写入但笔记没拆、或过一段时间想给某节补标注。",
+                "default": 0
             },
             "epistemic": {
                 "type": "string",
@@ -113,18 +314,99 @@ def remember(text: str, tags: str = "", topic_id: str = None, parent_id: int = N
                 "default": "experience"
             }
         },
-        "required": ["text", "topic"]
+        "required": ["topic"]
     }
 )
-def remember_knowledge(text: str, topic: str, epistemic: str = "experience", **_):
+def remember_knowledge(topic: str = "", text: str = "", epistemic: str = "experience",
+                       template: str = "auto", notes=None, dry_run: bool = False,
+                       page_id: int = 0, **_):
+    """写知识页：体例判定 → 结构校验 → 落库 + 拆笔记。
+
+    【为什么要模板】2026-11-13 统计：346 条知识平均 632 字、有标题的只 10.4%、
+    53% 是「①②③」并列。料是有的，骨架没有 —— 读者读不出主线，也接不上后来的人。
+    体例不是排版，是读者的检索路径：查命令的人要工具书，判坑的人要工程日志。
+
+    【为什么校验这么硬】知识页会被反复召回，一条没骨架的页污染很久。
+    宁可让模型重写一次，也不许它用套话填满节标题。
+    """
+    from tools import knowledge_templates as KT
+
     _ensure_memory()
     if not _memory_enabled:
         return "记忆系统未启用"
+
+    topic = (topic or "").strip()
+    if not topic:
+        return "缺少 topic（1-3 个词，用于同主题去重与关联）。"
+    text = (text or "").strip()
+
+    # ── 1. 体例判定 ──
+    if template in ("", "auto", None):
+        tid, _scores, _hits = KT.score_template(topic, text)
+        _ev = (_hits.get(tid) or [])[:6]
+        reason = ("字面命中 " + "、".join(_ev)) if _ev else "无字面信号，按报告体例兜底"
+    else:
+        tid = template
+        if tid not in KT.TEMPLATE_IDS:
+            return f"未知体例 {template}。可选：auto / {' / '.join(KT.TEMPLATE_IDS)}"
+        reason = "调用方显式指定"
+
+    if dry_run:
+        return _existing_hint(topic, text) + KT.render_skeleton(tid, topic, reason)
+
+    note_list = KT.normalize_notes(notes)
+
+    # ── 2b. 只补笔记模式（page_id）：不重写正文，不给整页重算一次语义 ──
+    try:
+        page_id = int(page_id or 0)
+    except (TypeError, ValueError):
+        page_id = 0
+    if page_id:
+        if not note_list:
+            return "page_id 模式下 notes 不能为空（这个入口只用来给已有页补标注）。"
+        import time as _t
+        _ts = _t.strftime("%Y%m%d%H%M%S")
+        written, failed = 0, []
+        for n in note_list:
+            try:
+                if _add_page_note(n["text"], _ts, n["tags"] or topic,
+                                  epistemic, page_id, n["anchor"]):
+                    written += 1
+                else:
+                    failed.append(n["anchor"])
+            except Exception as e:
+                failed.append(f"{n['anchor']}({type(e).__name__})")
+        msg = f"已给知识页 #{page_id} 补标注 {written}/{len(note_list)} 条"
+        if failed:
+            msg += f"（失败：{', '.join(failed[:4])}）"
+        return msg
+
+    if not text:
+        return (f"text 为空。先用 dry_run=true 拿「{tid}」骨架，"
+                "按骨架逐节写完整页再提交。")
+
+    # ── 2. 结构校验（闸门）──
+    rep = KT.validate(tid, text, topic)
+    need_notes = max(3, len(text) // 1000)
+    if len(note_list) < need_notes:
+        rep["missing"].append(
+            f"notes 只有 {len(note_list)} 条，本篇 {len(text)} 字至少要 {need_notes} 条"
+            "（长页整篇向量命中率低，笔记才是检索入口）")
+        rep["ok"] = False
+
+    if not rep["ok"]:
+        head = f"未写入。体例「{tid}」校验没过，差 {len(rep['missing'])} 项：\n"
+        body = "\n".join(f"  - {x}" for x in rep["missing"])
+        warn = ("\n提醒：\n" + "\n".join(f"  - {x}" for x in rep["warns"])) if rep["warns"] else ""
+        return (f"{head}{body}{warn}\n\n"
+                f"按下面的骨架补齐后重新提交（不用重发全文也行，把整页改好后一次提交）：\n\n"
+                + KT.render_skeleton(tid, topic, reason))
+
+    # ── 3. 落库 ──
     try:
         import time
         ts = time.strftime("%Y%m%d%H%M%S")
 
-        # 透明桥接：如果 AI 之前读过文件，自动把 raw_source 指向对应切片
         raw_source = None
         try:
             from tools.crystal_session import get_current_slice_id
@@ -140,25 +422,43 @@ def remember_knowledge(text: str, topic: str, epistemic: str = "experience", **_
             source="ai_knowledge",
             tags=topic,
             epistemic=epistemic,
-            importance=7.0,
+            importance=9.0,
             layer="knowledge",
+            authority_level=1,
+            user_tag=f"模板页 · {tid}",
             raw_source_id=raw_source,
         )
         if not fid:
             return "内容太短或存的时候出了问题。"
 
-        # 即时关联同主题的 core 碎片（不等反思回路）
+        # ── 4. 拆笔记（段落级标注 = 独立检索入口）──
+        written, failed = 0, []
+        for n in note_list:
+            try:
+                nid = _add_page_note(n["text"], ts, n["tags"] or topic,
+                                     epistemic, fid, n["anchor"])
+                if nid:
+                    written += 1
+                else:
+                    failed.append(n["anchor"])
+            except Exception as e:
+                failed.append(f"{n['anchor']}({type(e).__name__})")
+
         linked = 0
         try:
             linked = _memory_store.link_cores_to_knowledge(fid, topic_tag=topic)
         except Exception:
             pass
 
-        msg = f"知识已存入。主题: {topic}，id: {fid}"
+        st = rep["stats"]
+        msg = (f"已写入知识页 #{fid}｜体例 {tid}｜{st['chars']} 字 / {st['sections']} 节 / "
+               f"{st['numbers']} 个数字\n题名：{st['title']}\n"
+               f"笔记 {written}/{len(note_list)} 条已拆" +
+               (f"（失败：{', '.join(failed[:4])}）" if failed else ""))
         if linked:
-            msg += f"，关联了 {linked} 条相关碎片"
-        if raw_source:
-            msg += f"，桥接切片: {raw_source}"
+            msg += f"\n关联了 {linked} 条同主题碎片"
+        if rep["warns"]:
+            msg += "\n可改进：\n" + "\n".join(f"  - {x}" for x in rep["warns"][:4])
         return msg
     except Exception as e:
         return f"存知识的时候出了问题：{e}"
@@ -373,7 +673,8 @@ def trace_memory(fragment_id: int = None, keyword: str = "", **_):
             text_results = _memory_store.search_by_text(keyword, limit=5, include_archived=True)
             if not text_results:
                 # 降级到向量召回（只看活着的记忆）
-                fragments = _memory_store.recall(keyword, top_k=1, threshold=0.3)
+                fragments = _memory_store.recall(keyword, top_k=1, threshold=0.3,
+                                               adaptive=False)
                 if not fragments:
                     return f"想不起来 '{keyword}' 相关的事，没法追。"
                 text_results = fragments
@@ -406,6 +707,74 @@ def trace_memory(fragment_id: int = None, keyword: str = "", **_):
         return "\n".join(lines)
     except Exception as e:
         return f"追溯的时候卡住了：{e}"
+
+
+@register_tool(
+    name="memory_history",
+    description=(
+        "翻一条记忆的版本链：这件事以前是怎么说的、哪次改了口径、改成什么、每次的日期和原文。"
+        "旧版本不会被删除，只是被雪藏（召回只出最新版），所以想知道「之前不是这个结论」"
+        "「为什么后来改了」时用它。给 fragment_id 或 keyword 二选一。"
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "fragment_id": {
+                "type": "integer",
+                "description": "记忆碎片 ID（recall/crystal_recall 返回的 id= 数字）。与 keyword 二选一。"
+            },
+            "keyword": {
+                "type": "string",
+                "description": "关键词（如「VM_LEN」「推哪个文件」）。自动找相关记忆再展开版本链。与 fragment_id 二选一。"
+            }
+        },
+        "required": []
+    }
+)
+def memory_history(fragment_id: int = None, keyword: str = "", **_):
+    _ensure_memory()
+    if not _memory_enabled:
+        return "记忆系统未启用"
+    kw = (keyword or "").strip()
+    if fragment_id is None and not kw:
+        return "给个 fragment_id 或 keyword 吧，二选一。"
+    try:
+        chains = _memory_store.history(fragment_id=fragment_id, keyword=kw or None)
+        if not chains:
+            return f"没找到 {'id=%s' % fragment_id if fragment_id else '「' + kw + '」'} 相关的记忆。"
+
+        out = []
+        for chain in chains:
+            n = len(chain)
+            alive = [f for f in chain if not f.get("superseded_by")]
+            head = f"版本链（共 {n} 版，现役 {len(alive)} 条）：" if n > 1 \
+                else f"id={chain[0]['id']} 没有版本更迭记录："
+            out.append(head)
+            for i, f in enumerate(chain, 1):
+                ts = (f.get("ts") or "")[:12]
+                ts_fmt = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]} {ts[8:10]}:{ts[10:12]}" if len(ts) >= 12 else ts
+                if f.get("epistemic") == "refuted":
+                    mark = "⚰️已作废"
+                elif f.get("superseded_by"):
+                    mark = f"⚰️被取代 → {f['superseded_by']}"
+                else:
+                    mark = "✅现役"
+                layer = f.get("layer") or "core"
+                layer_mark = {"knowledge": " 📚", "story": " 📖"}.get(layer, "")
+                head_line = f"  {i}. {ts_fmt}  id={f['id']}  {mark}{layer_mark}"
+                reason = (f.get("user_tag") or "").strip()
+                if reason:
+                    head_line += f"  〔{reason[:40]}〕"
+                out.append(head_line)
+                body = (f.get("text") or "").replace("\n", " ").strip()
+                out.append("     " + (body[:260] + ("…" if len(body) > 260 else "")))
+            if n == 1:
+                out.append("  （这条只有一版。若你记得确实改过，可能是旧版在别的主题下，"
+                           "用关键词再搜一次。）")
+            out.append("")
+        return "\n".join(out).rstrip()
+    except Exception as e:
+        return f"翻版本链的时候卡住了：{e}"
 
 
 @register_tool(
@@ -549,17 +918,27 @@ def _expand_by_anchor(topic_id: str, anchor: str) -> str:
     original = get_compressed_original(topic_id, anchor)
     if original:
         return f"📖 展开已整理消息 (anchor={anchor}):\n\n{original}"
+    # 兜底：按 tag 直接查库。
+    # 🔴 2026-11-10：原来这里用 store.recall(..., layer="core") 语义找，
+    #    原文备份迁到 archival 层后就永远找不到了；而且"锚点"是精确标识，
+    #    根本不该赌语义相似度。改成 tags 精确匹配，与层无关。
     from memory.fragment_store import get_store
     store = get_store()
     if store:
-        fragments = store.recall(
-            f"compressed:{topic_id}:{anchor}",
-            top_k=3, threshold=0.0, layer="core",
-        )
-        for f in fragments or []:
-            tags = (f.get("tags") or "").split(",")
-            if f"compressed:{topic_id}:{anchor}" in tags:
-                return f"📖 展开已整理消息 (anchor={anchor}):\n\n{f['text']}"
+        try:
+            conn = store._conn()
+            try:
+                row = conn.execute(
+                    "SELECT text FROM memory_fragments WHERE tags LIKE ? "
+                    "ORDER BY id DESC LIMIT 1",
+                    (f"%compressed:{topic_id}:{anchor}%",),
+                ).fetchone()
+            finally:
+                conn.close()
+            if row and row["text"]:
+                return f"📖 展开已整理消息 (anchor={anchor}):\n\n{row['text']}"
+        except Exception as e:
+            print(f"[expand_compressed] 按 tag 查原文失败: {e}")
     return f"未找到已整理消息 (topic={topic_id}, anchor={anchor})。"
 
 
@@ -1737,7 +2116,9 @@ def crystal_recall(query: str = "", tags: str = "", top_k: int = 10, **_):
         # 路径1a: 自传晶体 embedding 召回
         if query.strip():
             try:
-                frags = _memory_store.recall(query, top_k=top_k, threshold=0.3)
+                # 显式检索：不套自动注入的自适应门槛
+                frags = _memory_store.recall(query, top_k=top_k, threshold=0.3,
+                                             adaptive=False)
                 direct_hits.extend(frags)
             except Exception as e:
                 print(f"[crystal_recall] 自传晶体 embedding 召回失败: {e}")

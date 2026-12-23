@@ -104,7 +104,8 @@ class CMNRetriever:
         # 路径1：向量召回（hash 寻址兜底）
         if include_self and self.fragment_store:
             try:
-                frags = self.fragment_store.recall(query, top_k=top_k, threshold=0.3)
+                frags = self.fragment_store.recall(query, top_k=top_k, threshold=0.3,
+                                                   adaptive=False)
                 direct_hits.extend([self._enrich_with_decay(f) for f in frags])
             except Exception as e:
                 print(f"[cmn_retriever] 自传晶体召回失败: {e}")

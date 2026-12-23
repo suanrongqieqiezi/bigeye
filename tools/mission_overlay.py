@@ -89,10 +89,10 @@ def _reconcile(scope, tid, entries):
     只服务任务段（scope="task"）：全局段已废止，任何 global 写入一律拒绝。
     """
     if scope != "task":
-        print(f"[matters] ⛔ _reconcile 拒绝非任务段写入 scope={scope}")
+        print(f"[matters] [x] _reconcile 拒绝非任务段写入 scope={scope}")
         return False
     if not tid:
-        print("[matters] ⛔ _reconcile 缺少 tid，无法写任务段")
+        print("[matters] [x] _reconcile 缺少 tid，无法写任务段")
         return False
     try:
         proj = evstore.project()
@@ -129,7 +129,7 @@ def write_matters_raw(entries):
     AI 记下的东西是最坏的失败方式。要跨任务留信息请走记忆网络
     （remember_knowledge / memory 层），那里才是语义检索的地盘。
     """
-    print(f"[matters] ⛔ 全局段写入已废止，拒绝写入 {len(entries or [])} 条"
+    print(f"[matters] [x] 全局段写入已废止，拒绝写入 {len(entries or [])} 条"
           f"（改用任务段或 remember_knowledge）")
     return False
 
@@ -229,7 +229,7 @@ def set_matters(entries):
 
     历史调用方（reflection 沉淀、老脚本）必须改走任务段或记忆网络，
     否则会以为存上了而实际什么都没存。"""
-    print(f"[matters] ⛔ set_matters 已废止（原写全局段），收到 {len(entries or [])} 条"
+    print(f"[matters] [x] set_matters 已废止（原写全局段），收到 {len(entries or [])} 条"
           f" → 未保存。请改用 add_matter(scope='task') 或 remember_knowledge")
     return False
 
@@ -362,7 +362,7 @@ def merge_pending_on_finish(tid):
         report["detail"].append(
             f"[{tid[:8]}] 挂起缓冲 {len(pend)} 项因「重要信息降级为跟随任务」不再合并，已丢弃"
             f"（内容仍在 matters_events 事件流里可追溯）")
-        print(f"[matters] ♻️ 丢弃历史挂起缓冲 tid={tid[:8]} n={len(pend)}")
+        print(f"[matters] [~] 丢弃历史挂起缓冲 tid={tid[:8]} n={len(pend)}")
         clear_pending(tid)
         try:
             get_db().set_meta(SUSPEND_KEY + tid, "0")
@@ -419,7 +419,7 @@ def add_matter(content, scope=None, reason=None, tid=None, by="tool"):
     if scope and scope != "task":
         note = ("注意：重要信息已降级为「跟随任务」，不存在跨任务的全局清单。"
                 "本条已写入当前任务段；要跨任务长期留存请用 remember_knowledge。")
-        print(f"[matters] ⚠️ 收到 scope={scope}，已重定向到任务段 tid={str(tid)[:8]}")
+        print(f"[matters] [!] 收到 scope={scope}，已重定向到任务段 tid={str(tid)[:8]}")
     if not tid:
         return {"error": "当前没有活跃任务，无法写入任务段（重要信息跟随任务）"}
     with _matters_lock:

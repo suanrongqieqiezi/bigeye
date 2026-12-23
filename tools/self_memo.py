@@ -56,6 +56,23 @@ CONVERGE_MIN_NEW = 8
 CONVERGE_MIN_INTERVAL = 12 * 3600
 TRAIT_EXPIRE_DAYS = 60
 
+# 收敛素材源。
+# 🔴 2026-11-10：原来只认 ('deep','causal')，而这两种碎片 2026-08-26 就停写了，
+#    基线 last_fragment_id=5221 正好等于 max(deep,causal) ——
+#    `id > 5221` 永远查不到东西，自动收敛 100% 空转，行事备忘 v13 之后再没吸收过新教训。
+#    换成"现在真的在写"的几种自我反省类来源。
+CONVERGE_SOURCES = (
+    "deep",                    # 手动深度反思
+    "causal",                  # 因果链
+    "reflection_observation",  # 任务内观察
+    "reflection_rule",         # 提炼出的规则
+    "task_narrative",          # 任务叙事结论
+    "ai_tool",                 # AI 自己 remember() 记的教训
+)
+# 素材源集合版本：变了就把基线跳到最近处，避免一次嚼几千条历史积压
+CONVERGE_SOURCES_VER = 2
+CONVERGE_CATCHUP_SPAN = 120   # 换代时从 max(id)-120 开始，约 5 轮追平
+
 # 自动收敛的独占锁（见 maybe_converge 的注释：并发会让基线回退成旧值）
 _CONVERGE_LOCK = None
 
@@ -839,6 +856,21 @@ def maybe_converge(llm_config=None, force=False):
 
 def _maybe_converge_locked(llm_config=None, force=False):
     state = _load_converge_state()
+    # 素材源换代：基线一次性跳到最近 CONVERGE_CATCHUP_SPAN 条处。
+    # 不跳的话，新来源里 id 远大于基线，一次要嚼几个月的历史积压（永远追不上）。
+    if int(state.get("sources_ver") or 1) < CONVERGE_SOURCES_VER:
+        mx = 0
+        try:
+            row = get_db()._fetchone("SELECT MAX(id) AS m FROM memory_fragments")
+            mx = int((row["m"] if row else 0) or 0)
+        except Exception as e:
+            print(f"[self_memo] 读 max(id) 失败: {e}")
+        if mx:
+            state["last_fragment_id"] = max(0, mx - CONVERGE_CATCHUP_SPAN)
+        state["sources_ver"] = CONVERGE_SOURCES_VER
+        state["base_jumped_at"] = _now()
+        _save_converge_state(state)
+        print(f"[self_memo] 素材源换代 v{CONVERGE_SOURCES_VER}，基线跳到 {state['last_fragment_id']}")
     if not force:
         last = int(state.get("last_run_ts") or 0)
         if last and (_now_ts() - last) < CONVERGE_MIN_INTERVAL:
@@ -908,12 +940,13 @@ def _collect_new_fragments(state):
     """
     limit_id = int(state.get("last_fragment_id") or 0)
     try:
+        _ph = ",".join("?" for _ in CONVERGE_SOURCES)
         rows = get_db()._fetchall(
             "SELECT id, text FROM memory_fragments "
-            "WHERE dirty=1 AND source IN ('deep','causal') AND id > ? "
+            f"WHERE dirty=1 AND source IN ({_ph}) AND id > ? "
             "AND length(text) BETWEEN 12 AND 200 "
             "ORDER BY id ASC LIMIT 25",
-            (limit_id,),
+            tuple(CONVERGE_SOURCES) + (limit_id,),
         )
     except Exception:
         rows = []
@@ -964,17 +997,19 @@ def auto_status():
         "source_stale_days": 0,
     }
     try:
+        _ph = ",".join("?" for _ in CONVERGE_SOURCES)
         rows = get_db()._fetchall(
-            "SELECT COUNT(*) AS n, MAX(id) AS m FROM memory_fragments "
-            "WHERE dirty=1 AND source IN ('deep','causal') AND id > ?", (base_id,))
+            f"SELECT COUNT(*) AS n, MAX(id) AS m FROM memory_fragments "
+            f"WHERE dirty=1 AND source IN ({_ph}) AND id > ?",
+            tuple(CONVERGE_SOURCES) + (base_id,))
         if rows:
             out["new_fragments"] = int(rows[0]["n"] or 0)
             out["src_max_id"] = int(rows[0]["m"] or 0)
         # 素材源最后一次写入 + 总量：用来判断「源头是不是断了」。
         # 这几个数字单独查一次、只算一次，别在下面再查一遍同一个 MAX。
         rows = get_db()._fetchall(
-            "SELECT COUNT(*) AS n, MAX(created_at) AS t FROM memory_fragments "
-            "WHERE source IN ('deep','causal')")
+            f"SELECT COUNT(*) AS n, MAX(created_at) AS t FROM memory_fragments "
+            f"WHERE source IN ({_ph})", tuple(CONVERGE_SOURCES))
         if rows:
             out["src_total"] = int(rows[0]["n"] or 0)
             ts = float(rows[0]["t"] or 0)
@@ -997,13 +1032,16 @@ def auto_status():
 
 
 def reset_baseline():
-    """把收敛基线推到当前最新碎片（避免把陈年 279 条一次性全灌进来）。"""
+    """把收敛基线推到当前最新碎片（避免把陈年积压一次性全灌进来）。"""
     try:
+        _ph = ",".join("?" for _ in CONVERGE_SOURCES)
         rows = get_db()._fetchall(
-            "SELECT MAX(id) AS m FROM memory_fragments WHERE dirty=1 AND source IN ('deep','causal')"
+            f"SELECT MAX(id) AS m FROM memory_fragments WHERE dirty=1 AND source IN ({_ph})",
+            tuple(CONVERGE_SOURCES),
         )
         st = _load_converge_state()
         st["last_fragment_id"] = int((rows[0]["m"] if rows else 0) or 0)
+        st["sources_ver"] = CONVERGE_SOURCES_VER
         _save_converge_state(st)
         return {"success": True, "baseline": st["last_fragment_id"]}
     except Exception as e:

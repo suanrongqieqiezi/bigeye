@@ -49,6 +49,8 @@ DEFAULT_CFG = {
     "auto": False,
     "at": "04:00",         # 比备忘整理晚一小时，错开夜里两个 LLM 高峰
     "max_minutes": 30,     # 整场硬上限，超了在下一项之前停（防止某项卡到天亮）
+    "obs_limit": 12,       # 观察整合每轮处理几条。实测单条 ~2.5 分钟（一次 LLM），
+                           # 旧默认 30 条跑 3291 秒，整场被拖出 95 分钟
 }
 
 # 11 项职责。顺序沿用 memory/reflection_loop.run() —— 那里有依赖关系：
@@ -101,6 +103,23 @@ def _day(ts):
         return ""
 
 
+def _know_title(text):
+    """知识晶体的标题：优先取第一行的【主题】，没有就用第一句的前 34 字。
+
+    实测 315 条晶体里，写的时候大多带了【标题】，取它就够了；
+    没带的以前会显示成空行（面板上 403 个空白就是这么来的），这里兜住。
+    """
+    t = " ".join((text or "").replace("\r", " ").split())
+    if not t:
+        return "(无标题)"
+    head = t.split("。")[0]
+    if len(t) >= 2 and t[0] in "【[":
+        end = t.find("】") if t[0] == "【" else t.find("]")
+        if 2 <= end <= 46:
+            return t[1:end]
+    return head[:34] + ("…" if len(head) > 34 else "")
+
+
 def sediment(net=None):
     """三类"沉淀物"的清单：故事链 / 权威记忆 / 知识库。
 
@@ -141,12 +160,17 @@ def sediment(net=None):
         out["stories"]["items"] = items
 
         # ── 权威记忆：authority_level>=1 ────────────────────────
+        # 只算"当下还能被召回"的：归档层里躺着 700+ 条原文备份（时光机压缩前
+        # 的整段原文），它们也带 authority=1，会让面板显示 1000+ 条"权威"，
+        # 点开全是没整理过的旧回答。权威 = 现在能当依据的东西。
+        _AUTH_WHERE = ("authority_level>=1 AND dirty=1 "
+                       "AND layer IN ('core','knowledge','story')")
         out["authority"]["total"] = conn.execute(
-            "SELECT COUNT(*) n FROM memory_fragments WHERE authority_level>=1"
+            "SELECT COUNT(*) n FROM memory_fragments WHERE " + _AUTH_WHERE
         ).fetchone()["n"]
         for r in conn.execute(
                 "SELECT id, text, layer, source, tags, weight, authority_level "
-                "FROM memory_fragments WHERE authority_level>=1 "
+                "FROM memory_fragments WHERE " + _AUTH_WHERE + " "
                 "ORDER BY COALESCE(weight,0) DESC, id DESC LIMIT ?", (SED_AUTH_N,)):
             out["authority"]["items"].append({
                 "id": r["id"],
@@ -161,21 +185,25 @@ def sediment(net=None):
         except Exception:
             pass
 
-        # ── 知识库：带版本的知识页 ──────────────────────────────
+        # ── 知识库：直接列「知识晶体」（memory_fragments 的 ai_knowledge）──
+        # 2026-11-10 改：原来是 knowledge_pages（468 页，其中 403 页标题空、
+        # 停在 8-26 再没动过）—— 那层是 8 月反思回路批量 absorb 出来的半成品，
+        # 面板上就是一堆空白行。现在知识晶体本来就存在 memory_fragments，
+        # 直接列它：永远和真实知识同步，也不用再造一份副本。
         try:
             out["knowledge"]["pages"] = conn.execute(
-                "SELECT COUNT(*) n FROM knowledge_pages").fetchone()["n"]
-            out["knowledge"]["versions"] = conn.execute(
-                "SELECT COUNT(*) n FROM knowledge_page_versions").fetchone()["n"]
+                "SELECT COUNT(*) n FROM memory_fragments WHERE source='ai_knowledge' "
+                "AND dirty=1 AND layer='knowledge'").fetchone()["n"]
+            out["knowledge"]["versions"] = out["knowledge"]["pages"]
             for r in conn.execute(
-                    "SELECT id, title, page_key, current_version, updated_at "
-                    "FROM knowledge_pages ORDER BY COALESCE(updated_at,0) DESC LIMIT ?",
-                    (SED_KNOW_N,)):
+                    "SELECT id, text, created_at FROM memory_fragments "
+                    "WHERE source='ai_knowledge' AND dirty=1 AND layer='knowledge' "
+                    "ORDER BY id DESC LIMIT ?", (SED_KNOW_N,)):
                 out["knowledge"]["items"].append({
                     "id": r["id"],
-                    "t": _clip(r["title"] or r["page_key"], 40),
-                    "v": r["current_version"] or 0,
-                    "d": _day(r["updated_at"]),
+                    "t": _know_title(r["text"]),
+                    "v": 1,
+                    "d": _day(r["created_at"]),
                 })
         except Exception:
             pass
@@ -242,7 +270,25 @@ def detail(kind, ident, ver=None):
                 "SELECT id, page_key, title, current_version, obs_ids, updated_at "
                 "FROM knowledge_pages WHERE id=?", (rid,)).fetchone()
             if page is None:
-                out["error"] = "这一页已经不在了"
+                # 面板现在直接列知识晶体（memory_fragments），不是旧的知识页。
+                # 先按晶体取；再不行才算"不在了"。
+                r = conn.execute(
+                    "SELECT id, text, tags, created_at, weight, importance "
+                    "FROM memory_fragments WHERE id=? AND source='ai_knowledge'",
+                    (rid,)).fetchone()
+                if r is None:
+                    out["error"] = "这一页已经不在了"
+                    return out
+                out.update({
+                    "ok": True, "id": r["id"], "kicker": "知识库",
+                    "title": _know_title(r["text"]),
+                    "date": _day(r["created_at"]),
+                    "text": r["text"] or "",
+                    "meta": [["主题", _clip(_taglist(r["tags"]), 40) or "—"],
+                             ["入库", _day(r["created_at"])],
+                             ["权重", "%.2f" % (r["weight"] or 0)],
+                             ["重要度", "%.1f" % (r["importance"] or 0)]],
+                })
                 return out
             want = None
             try:
@@ -587,6 +633,12 @@ def _run_steps(sess):
                 % (before["total"], before["relations"], before["pending_cores"]), "start")
 
     deadline = time.time() + int(cfg.get("max_minutes") or 30) * 60
+    # 2026-11-14：把 deadline 交给 loop 本身，让长循环（连接知识层 662s、
+    # 观察整合 3291s）自己查。以前只在项与项之间看，上限形同虚设。
+    try:
+        loop.deadline = deadline
+    except Exception:
+        pass
     total = len(STEPS)
     stopped = "全部 %d 项跑完" % total
     done_n = 0
@@ -614,7 +666,11 @@ def _run_steps(sess):
 
         t0 = time.time()
         try:
-            raw = getattr(loop, meth)()
+            if key == "obs":
+                # 条数由配置控制：默认 12 条 ≈ 30 分钟，剩下的下次接着跑（增量的）
+                raw = loop.consolidate_observations(limit=int(cfg.get("obs_limit") or 12))
+            else:
+                raw = getattr(loop, meth)()
         except Exception as e:
             step["status"] = "error"
             step["error"] = str(e)[:200]
@@ -638,6 +694,10 @@ def _run_steps(sess):
     else:
         idx = total
 
+    try:
+        loop.deadline = 0          # 收尾清空，别影响后续手动调用
+    except Exception:
+        pass
     after = net_stats()
     sess["after"] = after
     sess["status"] = "cancelled" if _CANCEL.is_set() else "done"

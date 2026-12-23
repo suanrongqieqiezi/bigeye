@@ -19,6 +19,47 @@ BASE = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else os.
 ICON = os.path.join(BASE, "图标.ico")
 HEALTH = f"http://127.0.0.1:{PORT}/api/health"
 
+# WebView2 用户数据目录（localStorage 就存在这里：主题、侧栏 pin 等）。
+# pywebview 默认用 %APPDATA%\pywebview，profile 落在那里的 EBWebView 子目录。
+# 该目录一旦被残留的 msedgewebview2 进程占住，新窗口的 WebView2 初始化就会拿到
+# 0x800700AA(ERROR_BUSY)：pywebview 只打印一行日志、不抛异常，于是 loaded 永不
+# 触发 ⇒ _on_loaded 不跑 ⇒ 窗口永远 hidden，进程活着但用户什么都看不到。
+# 2026-11-29 撞过一次：旧 EBWebView 被两个卡在"终止中"的 msedgewebview2
+# (pid 25672 / 26112) 占着，taskkill /T /F 和 Stop-Process 都杀不掉（只有重启
+# 能清），于是每次启动都变成幽灵进程。所以这里显式换一个目录；再要换可用环境
+# 变量 DAYAN_WEBVIEW_STORE 覆盖，不必改代码。
+WEBVIEW_STORE = os.environ.get("DAYAN_WEBVIEW_STORE") or os.path.join(
+    os.path.expanduser("~"), "AppData", "Roaming", "pywebview3")
+
+# 2026-11-29 二次加固：残留的 msedgewebview2 会卡在"终止中"，taskkill /T /F、
+# Stop-Process、WMI Terminate 全部无效（只有重启能清），而它一旦占住上面那个目录，
+# 之后每次双击都只弹一个"启动失败"框、窗口永不出现。所以在启动前先探一下
+# EBWebView\lockfile：Chromium 用独占句柄占着它，能打开就说明没人用。被占就顺着
+# _b2/_b3… 换下一个空闲目录，真的全被占满才用时间戳目录。代价是被占时 localStorage
+# （主题、侧栏 pin）会重来一次，但窗口能出来 —— 比"什么都看不到"好得多。
+_CHROMIUM_LOCK = os.path.join("EBWebView", "lockfile")
+
+
+def _store_in_use(path):
+    """这个 WebView2 数据目录是否正被浏览器进程占着（独占句柄打不开 = 有人用）。"""
+    lf = os.path.join(path, _CHROMIUM_LOCK)
+    if not os.path.isfile(lf):
+        return False
+    try:
+        f = open(lf, "rb+")
+    except OSError:
+        return True
+    f.close()
+    return False
+
+
+def _pick_store(base):
+    """挑一个没被占住的数据目录：base → base_b2 … base_b6 → base_<时间戳>。"""
+    for p in [base] + ["%s_b%d" % (base, i) for i in range(2, 7)]:
+        if not _store_in_use(p):
+            return p
+    return "%s_%s" % (base, time.strftime("%Y%m%d_%H%M%S"))
+
 
 _hwnd = None   # 主窗口句柄，供 JS API 拖拽/最大化用
 _form = None   # 主窗口的 WinForms Form 实例（MaximizedBounds 必须走托管属性）
@@ -32,6 +73,7 @@ _fit_state = {"hooked": False, "busy": False, "dead": False, "fixes": 0, "last":
 # 的窗口算的，原生标题栏模式下打开反而会四边悬出工作区、标题栏悬到屏幕外。
 _BORDERLESS = False
 _window = None  # pywebview 窗口对象
+_loaded_fired = False  # loaded 事件是否真的来过（判 WebView2 有没有初始化成功）
 _pip_window = None  # 画中画独立小窗（原生置顶窗口）
 _splash = {"status": "正在启动", "done": False}  # 启动提示窗共享状态
 _splash_closed = threading.Event()  # 卡片实际销毁信号：主窗口等它再显示，杜绝同屏跳动
@@ -620,6 +662,8 @@ def _set_dwm_frame(hexcolor=None):
 
 def _on_loaded():
     """页面加载完：先改样式再显示。窗口 hidden 创建，加载完才见光，什么都不闪。"""
+    global _loaded_fired
+    _loaded_fired = True
     _set_window_icon()
     _set_maximized_bounds()   # 原生标题栏模式下是 no-op（见 _BORDERLESS）
     _set_dwm_frame()  # 顶部那条"特别宽"的边框：刷成顶栏底色（前端随后会按主题校正）
@@ -838,6 +882,39 @@ def _server_cmd():
     return [sys.executable, '-u', 'server.py', '--port', str(PORT)]
 
 
+def _start_loaded_watchdog(spawned):
+    """兜底：loaded 永不触发时，把"看不见的卡死"变成看得见的失败。
+
+    WebView2 初始化失败（典型 0x800700AA：数据目录被残留进程占着）时 pywebview
+    不抛异常，窗口停在 hidden —— 用户只看到一个"不存在的程序"。这里若 45 秒还
+    没 loaded 就：写日志 + 弹原生提示 + 退出（顺手带走本壳拉起的 server）。
+    45 秒很宽松：冷启动实测 loaded 约 7.5 秒。
+    """
+    def _watch():
+        for _ in range(45):
+            time.sleep(1.0)
+            if _loaded_fired:
+                return
+        _splash_log("webview loaded timeout (WebView2 init failed?)")
+        # 2026-11-29：这里**故意不再 terminate 后端**。界面起不来是本地浏览内核的
+        # 毛病，后端（手机 APP、公网链接都靠它）一点问题没有；以前连带杀掉，等于
+        # "窗口崩一次、手机全断"，用户只看到 502/10061。后端留着继续服务，下次启动
+        # 时 server_alive() 为真会直接复用，不会起第二份。
+        try:
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                "界面内核（WebView2）初始化失败，窗口无法显示。\n\n"
+                "后端服务仍在运行，手机端可继续使用。\n"
+                "重新双击「大眼」会自动换一个空闲的数据目录重试；\n"
+                "若仍失败，重启电脑可彻底清除卡死的浏览内核进程。",
+                "大眼 · 启动失败", 0x10)
+        except Exception:
+            pass
+        os._exit(3)
+
+    threading.Thread(target=_watch, daemon=True).start()
+
+
 def main():
     start_splash()  # 先起提示窗，再 import webview（导入本身也要几秒）
     import webview
@@ -897,7 +974,12 @@ def main():
     _splash_log("main show")
     # private_mode 默认 True 会丢弃 localStorage/cookies，主题等设置重启即失；
     # 关闭后持久化到 %APPDATA%/pywebview。
-    webview.start(private_mode=False)  # 阻塞直到窗口关闭（窗口 hidden 创建，loaded 后才显示）
+    # 目录若被卡死的残留进程占着，这里自动换成空闲的（见 _pick_store 注释）
+    store = _pick_store(WEBVIEW_STORE)
+    if os.path.abspath(store) != os.path.abspath(WEBVIEW_STORE):
+        _splash_log("webview store busy, fallback -> " + os.path.basename(store))
+    _start_loaded_watchdog(spawned)  # 见函数注释：WebView2 起不来时别无声卡死
+    webview.start(private_mode=False, storage_path=store)  # 阻塞直到窗口关闭（窗口 hidden 创建，loaded 后才显示）
 
     if spawned is not None:
         spawned.terminate()

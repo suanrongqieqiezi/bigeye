@@ -37,6 +37,14 @@ except Exception as _tm_err:  # pragma: no cover
 else:
     _TM_IMPORT_ERR = ""
 
+# 空间清理（设置 → 系统 →「空间清理」）：扫描 data/missions 下的任务占用。
+# 同上，坏了只影响这一个面板。
+try:
+    import disk_clean
+except Exception as _dc_err:  # pragma: no cover
+    disk_clean = None
+    _DC_IMPORT_ERR = f"{type(_dc_err).__name__}: {_dc_err}"
+
 # 部分环境（企业 VPN / 抓包软件 / 杀软）会向 HTTPS 链路注入自签名证书，
 # 导致 urllib 默认证书校验失败。本服务为本地部署，禁用证书校验可接受。
 _UNVERIFIED_SSL_CTX = ssl.create_default_context()
@@ -111,7 +119,8 @@ from db import (get_db, Database,
                 recycle_items, recycle_take, recycle_clear, recycle_put,  # 回收站（deleted_topics_backup.jsonl）
                 ERR_CARD_TAG)  # 失败事件卡的固定开场白（写入/读时兼容共用，见 db.py）
 from llm import LLMConfig, chat_stream, chat_stream_cached, _build_messages, is_transient_conn_error, is_retryable_llm_error, build_multimodal_content, strip_image_content, image_mime_type, is_vision_model
-from tools.registry import get_tool_defs, execute_tool, register_tool
+from tools.registry import (get_tool_defs, execute_tool, register_tool,
+                            execute_tool_guarded)
 import loop_detector  # 目标级打转检测（探索类占比高且零落地 → 注入提醒）
 import local_llm  # 本地模型服务探活/按需拉起（Qwen3.8 27B @ llama.cpp）
 import custom_providers  # 第三方模型源：注册/归一化/协议探测（模型设置里无限添加）
@@ -310,26 +319,98 @@ def _get_memory_store():
     return _init_all_memory_stores()
 
 
+_STORY_CONCLUSION_MARKERS = (
+    "根因", "根子", "不是", "而是", "教训", "原来", "发现", "所以", "结论",
+    "必须", "下次", "真正", "应该", "反而", "才会", "关键", "问题在", "坑",
+)
+
+
+def _story_digest(text, limit=64):
+    """从故事正文里挑"信息量最大的一句"当摘要。
+
+    🔴 2026-11-10：原实现取 re.split 的第一句。实测线上 114 条故事里
+    只有 10% 第一句带结论，**75% 的结论在第 2~5 句**——于是常驻故事块
+    每轮显示的都是「那天晚上九点半，我…」这种叙事铺垫，227 字里零可用信息。
+    改为打分挑句：带结论词 ×2 分，长度∈[8,60] 加分，越靠前微加分。
+    """
+    if not text:
+        return ""
+    # 故事正文统一以「那天我经历了这些：[…]」开头，这层壳本身零信息，
+    # 不剥掉的话打分时它永远是最长句 → 摘要永远是同一句模板。
+    text = re.sub(r"^那天我经历了这些[：:]\s*", "", text.strip())
+    text = text.lstrip("[【（(").strip()
+    sents = [s.strip() for s in re.split(r"[。！？!?\n；;]", text) if s.strip()]
+    if not sents:
+        return ""
+    best, best_score = None, -1.0
+    for i, s in enumerate(sents[:8]):
+        if len(s) < 8:
+            continue
+        score = sum(1 for m in _STORY_CONCLUSION_MARKERS if m in s) * 2.0
+        score += min(len(s), 60) / 60.0
+        score -= i * 0.15          # 同等信息量时靠前的句子优先
+        if score > best_score:
+            best, best_score = s, score
+    if not best:
+        best = sents[0]
+    # 列表型故事会在「；」处切开，切完两头带 "[…]—" 这类接缝，清掉
+    best = best.strip("[]【】（）()—-　 ")
+    best = re.sub(r"\s*[—\-]{0,3}[\]】)]\s*[\[【(]\s*", "；", best)
+    if not best:
+        best = sents[0][:limit]
+    return best[:limit] + "…" if len(best) > limit else best
+
+
+def _story_cos(a, b):
+    try:
+        va, vb = json.loads(a), json.loads(b)
+    except Exception:
+        return 0.0
+    s = sum(x * y for x, y in zip(va, vb))
+    na = sum(x * x for x in va) ** 0.5 or 1.0
+    nb = sum(y * y for y in vb) ** 0.5 or 1.0
+    return s / (na * nb)
+
+
+STORY_DEDUP_SIM = 0.78      # 故事块内近义去重阈值
+STORY_MAX_PER_DAY = 2       # 常驻故事块同一天最多几条
+
+
 def _select_stories(rows, tid):
     """故事链三档分组（2026-09-04 串台修复）：
     ① 本任务故事优先（最多3条，不加标）② 其余按时间补位到5条
     ③ 跨任务/无归属条目加 [别的任务] 标注（无归属按跨任务处理：误标无害，漏标有害）
     边界：跨任务故事不足时用剩余本任务故事补足到5条（避免本任务故事多反而显示变少）
-    rows 需按时间线倒序；返回 [(row, other_tag_bool), ...]
+
+    🔴 2026-11-10 加去重：线上最近 8 条故事全是 2026-09-24 同一晚被切成的 8 段
+    （两两余弦 0.70~0.82），常驻块 5 个槽位里 2 对是重复叙事。同一段经历占满
+    5 个槽位等于每轮白烧 200 字、并把其他日子的记忆全挤掉。故加两道闸：
+    同一天最多 STORY_MAX_PER_DAY 条 + 块内余弦 >= STORY_DEDUP_SIM 只留一条。
+    rows 需按时间线倒序、含 embedding；返回 [(row, other_tag_bool), ...]
     """
     _own_all = [r for r in rows if (r["topic_id"] or "") == tid]
-    _own = _own_all[:3]
-    _own_ids = {r["id"] for r in _own}
-    _selected = list(_own)
-    for r in rows:
-        if r["id"] not in _own_ids and len(_selected) < 5:
-            _selected.append(r)
-    if len(_selected) < 5:
-        for r in _own_all[3:]:
-            if len(_selected) >= 5:
-                break
-            _selected.append(r)
-    return [(r, (r["topic_id"] or "") != tid) for r in _selected]
+    _own_head = _own_all[:3]
+    _head_ids = {r["id"] for r in _own_head}
+    _order = list(_own_head)
+    _order += [r for r in rows if r["id"] not in _head_ids]
+    _order += [r for r in _own_all[3:] if r["id"] not in _head_ids]
+
+    selected, embs, day_cnt = [], [], {}
+    for r in _order:
+        if len(selected) >= 5:
+            break
+        day = (r["event_time"] or "")[:10]
+        if day and day_cnt.get(day, 0) >= STORY_MAX_PER_DAY:
+            continue
+        emb = r["embedding"] if "embedding" in r.keys() else None
+        if emb and any(_story_cos(emb, x) >= STORY_DEDUP_SIM for x in embs if x):
+            continue
+        selected.append(r)
+        if emb:
+            embs.append(emb)
+        if day:
+            day_cnt[day] = day_cnt.get(day, 0) + 1
+    return [(r, (r["topic_id"] or "") != tid) for r in selected]
 
 
 
@@ -381,7 +462,7 @@ def _resolve_workspace(ws_rel, topic_id=None):
         # 无 meta 值：有 tid 就给标准工作区（目录由 create/switch 接口保证存在）
         if std_ws and os.path.isdir(std_ws):
             return std_ws
-        print(f"[workspace] ⚠️ 无 meta 且标准目录不存在，回退项目根 tid={topic_id} std={std_ws}")
+        print(f"[workspace] [!] 无 meta 且标准目录不存在，回退项目根 tid={topic_id} std={std_ws}")
         return ROOT_DIR
     # Windows: 'C:'（无反斜杠）是当前目录相对路径，补成 'C:\\'
     if os.name == 'nt' and len(ws_rel) == 2 and ws_rel[1] == ':':
@@ -392,7 +473,7 @@ def _resolve_workspace(ws_rel, topic_id=None):
             return abs_path
         # 绝对路径不存在（旧机器残留）：按 tid 回标准工作区
         if std_ws and os.path.isdir(std_ws):
-            print(f"[workspace] ⚠️ meta 指向不存在的绝对路径，回标准工作区: {ws_rel} -> {std_ws}")
+            print(f"[workspace] [!] meta 指向不存在的绝对路径，回标准工作区: {ws_rel} -> {std_ws}")
             return std_ws
         # 从路径中提取 data/missions/{id}/workspace 部分再试
         norm = os.path.normpath(ws_rel)
@@ -402,13 +483,13 @@ def _resolve_workspace(ws_rel, topic_id=None):
                 rel_from_data = os.sep.join(parts[i:])
                 candidate = os.path.join(ROOT_DIR, rel_from_data)
                 if os.path.isdir(candidate):
-                    print(f"[workspace] ⚠️ meta 绝对路径失效，按路径结构重锚: {ws_rel} -> {candidate}")
+                    print(f"[workspace] [!] meta 绝对路径失效，按路径结构重锚: {ws_rel} -> {candidate}")
                     return candidate
-        print(f"[workspace] ⚠️ meta 绝对路径失效且无法重锚，回退项目根: {ws_rel}")
+        print(f"[workspace] [!] meta 绝对路径失效且无法重锚，回退项目根: {ws_rel}")
         return abs_path
     rel_path = os.path.abspath(os.path.join(ROOT_DIR, ws_rel))
     if not os.path.isdir(rel_path):
-        print(f"[workspace] ⚠️ meta 相对路径解析后不存在: {ws_rel} -> {rel_path}")
+        print(f"[workspace] [!] meta 相对路径解析后不存在: {ws_rel} -> {rel_path}")
     return rel_path
 _request_runtime = threading.local()
 
@@ -1097,7 +1178,12 @@ def _store_compressed_original(topic_id: str, msg_idx: str, original: str, store
                 source="compressed_original",
                 topic_id=topic_id,
                 tags=f"compressed:{anchor}",
-                importance=1.0,  # low importance — archival only
+                importance=1.0,
+                # 🔴 2026-11-10：这里原来只写了 importance=1.0（注释说 archival only），
+                #    但没传 layer ⇒ 默认落 core，7990 条原文备份全在召回池里，占 57%。
+                #    设计上原文只该"要用时展开"（expand_compressed 按 tag 查），
+                #    绝不参与每轮语义召回 —— 那等于绕开压缩机制反复读原文。
+                layer="archival",
             )
         except Exception as e:
             print(f"[compressed_original] 原文落盘失败 topic={topic_id} anchor={msg_idx}: {e}")
@@ -1791,6 +1877,103 @@ def _is_hanging_announcement(text):
     return False
 
 
+def _merge_contents(a, b):
+    """合并两条同角色消息的 content —— 字符串和**多模态数组**都要吃。
+
+    2026-11-16 实锤：原来直接 `a + "\\n\\n" + b`，带图消息的 content 是
+    `[{"type":"text"...},{"type":"image_url"...}]`（见 llm.build_multimodal_content），
+    一撞上 `_send_view` 末尾追加的「上下文状态」user 消息就
+    `TypeError: can only concatenate list (not "str") to list`，
+    整轮 /api/chat 500 —— 用户看到的是"发了没反应"（14:11 那条带两张截图的消息）。
+
+    🔴 任何"把两条 content 拼起来"的地方都必须先问一句：它可能是数组吗？
+    """
+    a = "" if a is None else a
+    b = "" if b is None else b
+    if not isinstance(a, list) and not isinstance(b, list):
+        return (a + "\n\n" + b).strip()
+    parts = []
+    for src in (a, b):
+        if isinstance(src, list):
+            parts.extend(p for p in src if isinstance(p, dict))
+        elif isinstance(src, str) and src.strip():
+            parts.append({"type": "text", "text": src})
+    # 归一成 build_multimodal_content 同款形状：**一段 text 在前，图在后**。
+    # 不这么做就会出现 [text, img, img, text]，末尾那段文字等于"第二轮才说的话"，
+    # 部分 provider 会当成两个 segment；顺序也和外发格式对不上，难排查。
+    texts = [p.get("text") or "" for p in parts if p.get("type") == "text"]
+    others = [dict(p) for p in parts if p.get("type") != "text"]
+    merged = []
+    _one = "\n\n".join(t for t in texts if t.strip())
+    if _one:
+        merged.append({"type": "text", "text": _one})
+    merged.extend(others)
+    return merged or ""
+
+
+def _persist_chat_failure(db, tid, err, now=None):
+    """把 /api/chat 逃出来的异常落成一条**用户看得见**的失败卡。
+
+    2026-11-16 实证：用户发了「换掉，还有帮我修一下移动端」+ 两张截图，
+    服务端在组装请求时就崩了（`_normalize_roles` 拼 content，list+str），
+    /api/chat 只回了 500 JSON —— 对话里一个字都没留下，手机端表现成
+    「发了没反应、也没报错」，用户以为是没收到。HTTP 状态码只有客户端那一瞬
+    知道，刷新一次就没了；**库里这条卡才是事实来源**（换设备、隔天回看都在）。
+
+    约定与既有失败卡完全一致（`db.resolve_error_cards` 与前端红条靠它识别）：
+      role='ai'，args.kind='error'，正文以 '⚠️ 本轮中断' 开头。
+    组装 AI 上下文时会被压成一句「上一轮因…中断」，不会把整段报错喂回模型。
+
+    返回新消息 id；如果循环里已经落过一张（消息表最后一条就是失败卡）则返回 None。
+    """
+    now = time.time() if now is None else now
+    # 去重：_handle_chat 内部对 LLM API 错误本来就会落卡再 raise，
+    # 那张卡此刻就是最后一条 —— 别再叠一张，否则用户看到两条红条。
+    try:
+        row = db._fetchone(
+            "SELECT role, args FROM messages WHERE topic_id=? ORDER BY ts DESC, id DESC LIMIT 1",
+            (tid,))
+        if row and row["role"] == "ai":
+            try:
+                _a = json.loads(row["args"] or "{}") or {}
+            except (TypeError, ValueError):
+                _a = {}
+            if _a.get("kind") == "error":
+                return None
+    except Exception as _e:
+        print(f"[chat] failure-card dedup check failed: {_e}")
+
+    msg = str(err or "").strip()
+    _low = msg.lower()
+    if ("402" in msg) or ("insufficient" in _low):
+        # 余额问题最容易被误判成"模型笨/网络差"，必须点名。
+        head = "模型账号余额不足（HTTP 402）"
+        tail = ("这一轮没有产出，你的消息已经存在对话里，图片附件也都在。"
+                "去 设置 → 模型 充值或换一个源，再点「继续」或重发即可。")
+    elif ("timed out" in _low) or ("timeout" in _low):
+        head = "模型接口超时"
+        tail = "这一轮没有产出。可以直接点「继续」接着跑，已完成的内容都还在。"
+    else:
+        head = "服务端处理这条消息时抛异常，这一轮没跑起来"
+        tail = "消息已存进对话（含附件），但任务没有启动。点「继续」或重发一次；同样的报错在服务端日志里也有一份。"
+    _detail = msg.splitlines()[0][:300] if msg else ""
+    text = f"⚠️ 本轮中断：{head}\n\n{tail}" + (f"\n\n详情：{_detail}" if _detail else "")
+
+    try:
+        mid = db.add_message(tid, "ai", text, args={
+            "kind": "error",
+            "termination_kind": "runtime_error",
+            "stop_reason": "runtime_error",
+            "error_msg": head,
+        }, ts=now)
+        db.update_topic(tid, updated_at=time.time())
+        print(f"[chat] failure card persisted #{mid}: {head}")
+        return mid
+    except Exception as _e:
+        print(f"[chat] persist failure card failed: {_e}")
+        return None
+
+
 def _normalize_roles(msgs):
     """发送前合并连续同角色消息（只作用于副本，不动 _send_view 的动态状态引用）。
 
@@ -1804,8 +1987,7 @@ def _normalize_roles(msgs):
         role = m.get("role")
         if out and role in ("user", "assistant") and out[-1].get("role") == role:
             prev = out[-1]
-            prev["content"] = ((prev.get("content") or "") + "\n\n"
-                               + (m.get("content") or "")).strip()
+            prev["content"] = _merge_contents(prev.get("content"), m.get("content"))
             if m.get("reasoning_content") and not prev.get("reasoning_content"):
                 prev["reasoning_content"] = m["reasoning_content"]
             continue
@@ -1824,6 +2006,116 @@ _CONTINUE_HINT = (
 _DYN_PREFIX = ("【系统注入·非用户发言】以下是本轮的环境与状态快照"
                 "（时间 / 任务图 / 记忆 / 上下文用量），照它判断处境；"
                 "不要当成用户说的话，也不要直接复述它。")
+
+
+# ── 固定提示词登记到总表（页面上「提示词」看板能直接改）───────────
+# getter 指向模块级常量本身：默认值永远等于代码真值，不会出现两份文本漂移。
+# 改完当前进程下一轮就生效，不用重启 —— get() 读的是内存缓存，save 时刷新。
+try:
+    from memory.prompts_registry import register as _reg_prompt
+    _reg_prompt(
+        "inject.prefix", lambda: _DYN_PREFIX,
+        title="系统注入块的声明头",
+        group="系统注入",
+        desc="每轮拼在动态状态快照最前面的那句话，告诉模型「这不是用户说的话」。"
+             "防的是模型把自己的状态快照当成用户指令去执行。",
+        note="改完下一轮生效。删掉它，模型会分不清哪段是你说的、哪段是系统塞的。",
+    )
+    _reg_prompt(
+        "continue.hint", lambda: _CONTINUE_HINT,
+        title="撞到输出上限时的续写指令",
+        group="续写",
+        desc="回复被截断后追加的提示，要求从断点接着写，而不是重新开头。",
+        note="只在回复撞上限时才用。写得越长，额外占的上下文越多。",
+    )
+except Exception:
+    pass
+
+
+def _prompt(key, fallback):
+    """取当前生效的提示词（页面上可能改过）；取不到就用代码默认。"""
+    try:
+        from memory.prompts_registry import get as _g
+        return _g(key, fallback)
+    except Exception:
+        return fallback
+
+
+# 【我怎么走每一步】—— 行为纪律。2026-12-02 从函数体内联提成模块级常量，
+# 为的是能登记到提示词总表（页面上直接调问法，改完下一轮生效）。
+_STEP_RULES = (
+    "【我怎么走每一步】\n"
+    "一步一记，写成两行：\n"
+    "  · 判断：这一步我知道了什么（结论 / 原因 / 边界），一句话\n"
+    "  · 下一步：接着要做什么，具体到动作，一句话\n"
+    "说事不说流程 —— 不要写「我要调用某个工具」，直接说你要弄清什么、怎么弄。\n"
+    "这两行就是我自己以后翻回来看的东西；只写工具名，将来的我读不懂。\n"
+    "\n"
+    "交付大文件时按段写：先用 write_file 落第一段/骨架，再用 append_file 逐段追加，"
+    "最终仍是同一个文件。单次 write_file 内容过长会被工具拒绝并告诉你怎么分段；"
+    "被拒绝不是失败，照提示拆开继续写就行。\n"
+    "\n"
+    "做完不等于改对。改东西守三条：\n"
+    "  · 改前找真源：grep 出真正生效的那一处，别凭名字猜；同一句话/颜色/逻辑常有两处各写一遍，找到一处必须反查第二处。\n"
+    "  · 改时验命中：替换后确认命中数 == 1（0 = 根本没改到，>1 = 改多了）。\n"
+    "  · 改完验效果，工具返回成功不算数：界面用 verify_ui 截图看（宽高量不出「看不看得见」，要取像素）；接口真发一次请求、贴关键字段；数据查回实际值、不查标志位。没验成就说没验成，不许说「已完成」。\n"
+    "拿不准怎么验，翻 skills/改完必验.md。"
+)
+
+try:
+    from memory.prompts_registry import register as _reg_prompt
+    _reg_prompt(
+        "step.rules", lambda: _STEP_RULES,
+        title="行为纪律 · 我怎么走每一步",
+        group="行为纪律",
+        desc="进 system 恒定区的行为纪律：每步两行判断、大文件分段写、改完必验三条。"
+             "这是影响我做事方式最大的一段文字。",
+        note="改完下一轮生效。这段进 system 恒定区吃前缀缓存，改了会让缓存失效一次。",
+    )
+except Exception:
+    pass
+
+# 【工具使用】—— 常驻/折叠工具的清单说明。2026-12-02 提成常量以便在页面上调。
+_TOOLS_GUIDE = (
+    "【工具使用】\n"
+    "常驻工具: web_search/bash/read_file/edit_file/remember/current_topic 等 ~40 个，直接调用\n"
+    "折叠分组: 先 discover_tools(group) 取 schema，再 execute_advanced_tool(name, args) 执行\n"
+    "可用分组:\n"
+    "  · task_management (任务管理)\n"
+    "  · task_dag_advanced (DAG高级)\n"
+    "  · memory_advanced (记忆高级/技能管理)\n"
+    "  · mindmap_advanced (思维导图高级)\n"
+    "  · domain_book (领域书页面CRUD)\n"
+    "  · misc (图片/模板/热重载)"
+)
+
+# ━━━ 交互 ━━━ 何时该停下来问用户。
+_INTERACTION_HINT = (
+    "━━━ 交互 ━━━\n"
+    "遇到必须用户拍板的决策：discover_tools('interaction') 后调 ask_user 暂停等回答。能自己决定的不要问。"
+)
+
+try:
+    from memory.prompts_registry import register as _reg_prompt2
+    _reg_prompt2(
+        "tools.guide", lambda: _TOOLS_GUIDE,
+        title="工具使用 · 常驻与折叠工具说明",
+        group="工具使用",
+        desc="告诉模型哪些工具能直接调、哪些要先 discover_tools 取 schema。"
+             "写得含糊我会反复试探工具用法，写得啰嗦会白占上下文。",
+        note="改完下一轮生效。可用分组清单变了要记得同步这里。",
+    )
+    _reg_prompt2(
+        "interaction.hint", lambda: _INTERACTION_HINT,
+        title="交互 · 什么时候该停下来问",
+        group="交互",
+        desc="决定我什么时候调 ask_user 暂停等用户拍板、什么时候自己决定。",
+        note="改完下一轮生效。",
+    )
+except Exception:
+    pass
+
+
 
 # 只保留真正恒定的两组：身份规则 + 工具知识。其余（当前任务/记忆与历史/
 # 系统环境/行动依据/上下文状态/专注模式/规则提醒/未知段）一律下沉到末尾。
@@ -3111,6 +3403,9 @@ def set_working(tid, status, thinking="", intermediate="", response="", tool_cal
             "started_at": _prev.get("started_at") or _working_t0.pop(tid, None) or time.time(),
             "tokens_in": _prev.get("tokens_in", 0),
             "tokens_out": _prev.get("tokens_out", 0),
+            # 最后一次状态写入时刻：判「运行态僵尸」用（见 _WORKING_STALE_SEC）。
+            # 🔴 别拿 started_at 代替 —— 那是本轮起点，跑得久是正常，不能当"多久没动"。
+            "ts": time.time(),
         }
 
 
@@ -3125,12 +3420,41 @@ _TERMINAL_STATUS = ("done", "failed", "cancelled")
 TERMINAL_TTL = None              # 保留常量名（历史引用），None = 永不按时间清
 _TERMINAL_KEEP_MAX = 400
 
+# ── 运行态「僵尸」判定 ──────────────────────────────────────────
+# 非终态条目（executing/thinking/waiting_answer…）本该在循环收尾时由 finish_working
+# 写成终态，但异常退出可能漏掉收尾。实测 2026-11-29 14:56 那条：status 卡在
+# executing、loop_active=false，一直挂到 16:10（74 分钟）—— 前端底部永久
+# 「任务进行中」、发送键永远是停止态、失败卡也只能灰着。
+# 🔴 不用心跳线程：_cancel_events 本身就是最准的存活信号 —— 循环登记的第一件事
+#    就是写它，收尾（正常/取消/异常兜底）三处必摘，它说没在跑就是没在跑。再挂一个
+#    定时刷新的线程，等于多一份必须与它对齐的状态，反而会打架。
+# 这里只在**读**的时候做一次交叉校验：非终态 + 循环已摘 + 超过这么久没更新 ⇒ 判死。
+# 90 秒的依据：收尾里 _cancel_events.pop 在前、finish_working 在后（server.py:11246→11268），
+# 中间只隔几行同步代码；90 秒足够跨过这个窗口，又短到用户不会觉得"卡住了没人管"。
+_WORKING_STALE_SEC = 90
 
-def _purge_expired_locked(now):
-    """终态清理（须持锁调用）：只做容量兜底，**不按时间**删。
 
-    now 参数留着只为兼容调用点（get_working / get_working_all 都传了）。
+def _purge_expired_locked(now, live_tids=None):
+    """清理（须持锁调用）：① 运行态僵尸 ② 终态容量兜底（终态**不按时间**删）。
+
+    live_tids：调用方在进 _working_lock **之前**算好的「循环仍在跑」tid 集合。
+    🔴 不能在这里自己调 _loop_active_for() —— 那要拿 _cancel_lock，
+       _working_lock → _cancel_lock 是反向嵌套，会和 get_working 等路径互锁
+       （见 _loop_active_for 的注释：先算再进 _working_lock）。
+    None = 不做僵尸清理（老调用点行为不变）。
     """
+    if live_tids is not None:
+        for _t, _w in list(_current_working.items()):
+            if _w.get("status") in _TERMINAL_STATUS:
+                continue
+            if _t in live_tids:
+                continue
+            _idle = now - (_w.get("ts") or 0)
+            if _idle <= _WORKING_STALE_SEC:
+                continue
+            _current_working.pop(_t, None)
+            print(f"[working] 清除僵尸运行态 {_t[:8]} "
+                  f"(status={_w.get('status')} 已 {int(_idle)}s 未更新、循环也未登记)")
     terms = [(t, w.get("ts") or 0) for t, w in _current_working.items()
              if w.get("status") in _TERMINAL_STATUS]
     overflow = len(terms) - _TERMINAL_KEEP_MAX
@@ -3181,8 +3505,10 @@ def finish_working(tid, status="done"):
 
 def get_working_all():
     now = time.time()
+    # 先取活跃循环（_cancel_lock），再进 _working_lock —— 顺序不能反（见 _loop_active_for）。
+    _live = _active_loop_tids()
     with _working_lock:
-        _purge_expired_locked(now)
+        _purge_expired_locked(now, _live)
         return dict(_current_working)
 
 # ── 思维链「最后一步」（过程泡摘要行显示用）──────────────────────────
@@ -3305,11 +3631,28 @@ def _loop_active_for(tid):
         return False
 
 
+def _active_loop_tids():
+    """当前登记在跑的 tid 集合。
+
+    🔴 必须在进 _working_lock **之前**调（锁序：_cancel_lock → _working_lock）。
+    🔴 返回的是**全量**集合，不是单个 tid —— 僵尸清理是全局遍历，只传当前 tid
+       会把别的"正在跑但久未 set_working"的任务一起清掉（长工具调用必中，
+       2026-11-29 实测）。
+    异常返回 None = 调用方**跳过**僵尸清理：宁可不判死，也不误杀在跑的任务。
+    """
+    try:
+        with _cancel_lock:
+            return set(_cancel_events.keys())
+    except Exception:
+        return None
+
+
 def get_working(tid):
     now = time.time()
-    _la = _loop_active_for(tid)
+    _live = _active_loop_tids()
+    _la = _loop_active_for(tid) if _live is None else (tid in _live)
     with _working_lock:
-        _purge_expired_locked(now)
+        _purge_expired_locked(now, _live)
         w = _current_working.get(tid)
         if w and w.get("status") not in _TERMINAL_STATUS:
             w["loop_active"] = _la
@@ -3902,7 +4245,7 @@ def _query_balance(force=False, tid=None):
                 if _delta <= 10:
                     _total_spent_cny += _delta
                 else:
-                    print(f"[balance] ignore abnormal drop ¥{_delta:.2f}")
+                    print(f"[balance] ignore abnormal drop CNY {_delta:.2f}")
             _last_balance_cny = now_bal
         try:
             db = get_db()
@@ -4203,6 +4546,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         # ── System Status ──
         elif path == "/api/system_status":
+            # 2026-12-02：把召回日志统计也吐出来 —— 之前这数字只出现在 prompt 的
+            # 【我的系统状态】块里，网页设置面板看不到，用户以为没做。
+            # 失败必须降级：统计模块炸了也不能让整个状态接口挂掉。
+            _recall = None
+            try:
+                from memory.recall_stats import compute_stats as _rs_stats, format_line as _rs_fmt
+                _rs = _rs_stats(use_cache=False)
+                _recall = {
+                    "total_pushes": _rs.get("total_pushes"),
+                    "today_pushes": _rs.get("today_pushes"),
+                    "distinct_fragments": _rs.get("distinct_fragments"),
+                    "total_fragments": _rs.get("total_fragments"),
+                    "judged_pushes": _rs.get("judged_pushes"),
+                    "judged_fragments": _rs.get("judged_fragments"),
+                    "used_fragments": _rs.get("used_fragments"),
+                    "push_hit": _rs.get("push_hit"),
+                    "used_rate": _rs.get("used_rate"),
+                    "line": _rs_fmt(_rs),
+                }
+            except Exception as _e:
+                _recall = {"error": str(_e)}
             self._json(200, {
                 "status": "ok",
                 "pid": os.getpid(),
@@ -4210,7 +4574,71 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "root_dir": ROOT_DIR,
                 "cwd": os.getcwd(),
                 "port": self.port,
+                "recall": _recall,
             })
+
+        # ── 召回日志明细（记忆网络看板用）──
+        # 2026-12-02：用户要在「记忆网络」里直接看到每次推了哪几条、后来用没用。
+        # 只读日志；任何异常都降级成 ok:false，不让面板整块炸掉。
+        elif path == "/api/recall_log":
+            try:
+                from memory.recall_stats import (
+                    compute_stats as _rl_stats,
+                    format_line as _rl_fmt,
+                    recent_pushes as _rl_recent,
+                )
+                try:
+                    _lim = int((params.get("limit") or ["12"])[0])
+                except (TypeError, ValueError, IndexError):
+                    _lim = 12
+                _lim = max(1, min(_lim, 100))
+                _rs = _rl_stats(use_cache=False)
+                self._json(200, {
+                    "ok": True,
+                    "line": _rl_fmt(_rs),
+                    "stats": {_k: _rs.get(_k) for _k in (
+                        "total_pushes", "today_pushes", "distinct_fragments",
+                        "total_fragments", "judged_pushes", "judged_fragments",
+                        "used_fragments", "push_hit", "used_rate", "scanned")},
+                    "recent": _rl_recent(limit=_lim),
+                })
+            except Exception as _e:
+                self._json(500, {"ok": False, "error": str(_e)})
+
+        # ── 反思工单（「反思」看板）───────────
+        # 数据来自每轮答卷里的 system_issue / my_error，一条一段列成工单。
+        # 日志只读；状态（待处理/已解决/不理它）另存 data/reflection_status.json，
+        # 答卷是模型写的，它不该有权限自己把工单关掉。
+        elif path == "/api/reflections":
+            try:
+                from memory.reflection_items import collect as _rf_collect
+                try:
+                    _rlim = int((params.get("limit") or ["300"])[0])
+                except (TypeError, ValueError, IndexError):
+                    _rlim = 300
+                _rlim = max(1, min(_rlim, 1000))
+                self._json(200, dict(ok=True, **_rf_collect(limit=_rlim)))
+            except Exception as _e:
+                self._json(500, {"ok": False, "error": str(_e)})
+
+        # ── 固定提示词（「提示词」看板）───────────
+        # 只读展示 + 当前生效值。真正写入走 POST /api/prompts/save。
+        elif path == "/api/prompts":
+            # 先把要登记的模块导入一遍：注册发生在模块 import 时，
+            # 没导入过的模块它的那条就看不到（以前只有问卷那条在视野里）。
+            # 新登记的模块必须加到这里，否则页面上是「少了一条」但不报错。
+            for _m in ("memory.recall_survey", "memory.reflection",
+                       "memory.extractor", "task.planner", "task.reflection"):
+                try:
+                    __import__(_m)
+                except Exception:
+                    pass
+            try:
+                from memory.prompts_registry import all_prompts as _all_prompts
+                self._json(200, {"ok": True, "items": _all_prompts()})
+            except Exception as _e:
+                self._json(500, {"ok": False, "error": str(_e)})
+
 
         # ── Status ──
         elif path == "/api/status":
@@ -5299,6 +5727,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 self._json(500, {"error": str(e)})
 
+        # ── 空间清理：任务占用扫描 ──
+        # data/missions/<tid>/ 是任务文件的落盘位置（上传件 / 产出 / workspace）。
+        # 全量实测 75 GB、52 万文件，所以扫描放在 disk_clean 的后台线程里，
+        # 结果落盘缓存：第一次进来轮询进度，之后秒开（后台按 TTL 自刷新）。
+        elif path == "/api/disk/scan":
+            try:
+                if not disk_clean:
+                    self._json(500, {"error": "空间清理模块未加载：" + _DC_IMPORT_ERR})
+                    return
+                titles = {t["id"]: (t.get("title") or "") for t in self.db.list_topics()}
+                force = params.get("refresh", [""])[0] in ("1", "true", "yes")
+                snap = disk_clean.start_scan(titles, force=True) if force \
+                    else disk_clean.ensure_started(titles)
+                self._json(200, snap)
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+
+        # ── 空间清理：单个任务的文件明细（按大小降序，默认只给头部 500 条）──
+        elif path == "/api/disk/task":
+            try:
+                if not disk_clean:
+                    self._json(500, {"error": "空间清理模块未加载：" + _DC_IMPORT_ERR})
+                    return
+                tid = params.get("tid", [""])[0]
+                q = params.get("q", [""])[0]
+                try:
+                    limit = int(params.get("limit", ["500"])[0])
+                except Exception:
+                    limit = 500
+                limit = max(1, min(limit, 2000))
+                self._json(200, disk_clean.list_task_files(tid, q=q, limit=limit))
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+
         # ── Recycle list ──
         # 数据源 = data/deleted_topics_backup.jsonl（db.delete_topic 写进去的完整快照）。
         # 2026-09-23 之前这里读的是 data/trash 目录，但没有任何代码往那儿写 → 面板永远空。
@@ -6147,6 +6609,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception:
             data = {}
 
+        # ── 固定提示词写入（「提示词」看板）───────────
+        # 独立一个 if + return，不接后面那条巨型 elif 链，避免误伤聊天主链。
+        if path in ("/api/prompts/save", "/api/prompts/reset"):
+            try:
+                from memory.prompts_registry import save as _p_save, reset as _p_reset
+                _key = (data.get("key") or "").strip()
+                if not _key:
+                    self._json(400, {"ok": False, "error": "缺 key"})
+                    return
+                if path.endswith("/reset"):
+                    _ok, _msg = _p_reset(_key)
+                else:
+                    _ok, _msg = _p_save(_key, data.get("text") or "")
+                self._json(200 if _ok else 400, {"ok": _ok, "msg": _msg})
+            except Exception as _e:
+                self._json(500, {"ok": False, "error": str(_e)})
+            return
+
+        # ── 反思工单状态（「反思」看板点按钮）───────────
+        # 只改处置状态，不改工单本身——工单是日志里的原话，改了就失去证据价值。
+        if path == "/api/reflections/status":
+            try:
+                from memory.reflection_items import set_status as _rf_set
+                _ok, _msg = _rf_set(data.get("id") or "", data.get("status") or "",
+                                    data.get("note") or "")
+                self._json(200 if _ok else 400, {"ok": _ok, "msg": _msg})
+            except Exception as _e:
+                self._json(500, {"ok": False, "error": str(_e)})
+            return
+
         # ── Chat ──────────────────────────────────
         if path == "/api/task-model":
             try:
@@ -6178,6 +6670,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         _cancel_events.pop(tid, None)
                     _softstop_drop(tid)
                     _setup_release(tid)
+                    # 🔴 光回 500 不够：库里必须留下一条用户看得见的失败卡，
+                    #    否则手机端就是"发了没反应、也不报错"（11-16 实证）。
+                    try:
+                        _persist_chat_failure(self.db, tid, e)
+                    except Exception as _pe:
+                        print(f"[chat] failure card hook failed: {_pe}")
                 try:
                     self._json(500, {"error": str(e)})
                 except Exception:
@@ -6353,6 +6851,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if not cid:
                         raise ValueError("id 必填")
                     self.topics.delete_category(cid)
+                elif act == "sort":
+                    # 拖动排序：只认顺序，不认新增/删除。ids 缺项由 db 层补齐。
+                    self.topics.reorder_categories(data.get("ids") or [])
                 else:
                     raise ValueError("unknown action")
                 self._json(200, {"ok": True, "categories": self.topics.list_categories()})
@@ -7521,6 +8022,65 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 self._json(500, {"error": str(e)})
 
+        # ── 空间清理：删文件 / 删整个任务目录 / 清空缓存目录 ──
+        # 只允许 data/missions 之内（disk_clean._resolve_inside 做 realpath 前缀校验），
+        # 不可能因为前端传个 ../ 就删到别处。
+        elif path == "/api/disk/delete":
+            try:
+                if not disk_clean:
+                    self._json(500, {"error": "空间清理模块未加载：" + _DC_IMPORT_ERR})
+                    return
+                res = disk_clean.delete_files(data.get("paths") or [])
+                print(f"[disk_clean] delete files: {res.get('deleted')} 个 / "
+                      f"{round((res.get('freed') or 0)/1e6, 1)} MB")
+                self._json(200 if not res.get("error") else 400, res)
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+
+        elif path == "/api/disk/delete-task":
+            try:
+                if not disk_clean:
+                    self._json(500, {"error": "空间清理模块未加载：" + _DC_IMPORT_ERR})
+                    return
+                res = disk_clean.delete_task_dir(data.get("tid") or "")
+                if res.get("error"):
+                    self._json(400, res)
+                else:
+                    print(f"[disk_clean] 删除任务目录 {res.get('tid')} / "
+                          f"{round((res.get('freed') or 0)/1e6, 1)} MB")
+                    self._json(200, res)
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+
+        elif path == "/api/disk/delete-orphans":
+            try:
+                if not disk_clean:
+                    self._json(500, {"error": "空间清理模块未加载：" + _DC_IMPORT_ERR})
+                    return
+                # 现读一遍 tasks：批量删的风险最高，不能拿缓存里的孤儿标记直接下手
+                titles = {t["id"]: (t.get("title") or "") for t in self.db.list_topics()}
+                res = disk_clean.delete_orphans(titles)
+                if res.get("error"):
+                    self._json(400, res)
+                else:
+                    print(f"[disk_clean] 清理残留目录 {res.get('deleted')} 个 / "
+                          f"{round((res.get('freed') or 0)/1e9, 2)} GB")
+                    self._json(200, res)
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+
+        elif path == "/api/disk/clear-cache":
+            try:
+                if not disk_clean:
+                    self._json(500, {"error": "空间清理模块未加载：" + _DC_IMPORT_ERR})
+                    return
+                res = disk_clean.clear_cache_dir(data.get("key") or "")
+                if res.get("error"):
+                    self._json(400, res)
+                else:
+                    self._json(200, res)
+            except Exception as e:
+                self._json(500, {"error": str(e)})
 
         # ── Memory: entity upsert ──
         elif path == "/api/memory/entity":
@@ -7581,9 +8141,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 top_k = int(data.get("top_k", 5))
                 layer = data.get("layer", "core")
                 query_entities = data.get("query_entities")
+                # 显式检索 API：AI/前端主动要，按相关性给前 N 条即可，
+                # 不套"值得自动说出口"的自适应门槛。
                 fragments = store.recall(
                     context, top_k=top_k, layer=layer,
-                    query_entities=query_entities,
+                    query_entities=query_entities, adaptive=False,
                 )
                 self._json(200, {"fragments": fragments[:10]})
             except Exception as e:
@@ -8752,7 +9314,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # 前端仍能看到"我设过它"，不至于静默丢失。
         _output_dir = (self.db.get_topic_meta(tid, "output_dir") or "").strip()
         if _output_dir and not os.path.isdir(_output_dir):
-            print(f"[workspace] ⚠️ 产出文件夹不可用，本轮忽略: {_output_dir}")
+            print(f"[workspace] [!] 产出文件夹不可用，本轮忽略: {_output_dir}")
             _output_dir = ""
         # Normal flow — add message and build history
 
@@ -8794,24 +9356,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         #   **说出来比闷头想便宜**，而且顺带把链填满了。
         # 位置：属于行为纪律 ⇒ 「身份与规则」组 ⇒ 进 system 恒定区（吃前缀缓存，边际成本 0）。
         # 🔴 新块必须同时登记 _BLOCK_GROUPS 和 _BLOCK_LEVELS，只登一处会被静默丢弃。
-        blocks.append(
-            "【我怎么走每一步】\n"
-            "一步一记，写成两行：\n"
-            "  · 判断：这一步我知道了什么（结论 / 原因 / 边界），一句话\n"
-            "  · 下一步：接着要做什么，具体到动作，一句话\n"
-            "说事不说流程 —— 不要写「我要调用某个工具」，直接说你要弄清什么、怎么弄。\n"
-            "这两行就是我自己以后翻回来看的东西；只写工具名，将来的我读不懂。\n"
-            "\n"
-            "交付大文件时按段写：先用 write_file 落第一段/骨架，再用 append_file 逐段追加，"
-            "最终仍是同一个文件。单次 write_file 内容过长会被工具拒绝并告诉你怎么分段；"
-            "被拒绝不是失败，照提示拆开继续写就行。\n"
-            "\n"
-            "做完不等于改对。改东西守三条：\n"
-            "  · 改前找真源：grep 出真正生效的那一处，别凭名字猜；同一句话/颜色/逻辑常有两处各写一遍，找到一处必须反查第二处。\n"
-            "  · 改时验命中：替换后确认命中数 == 1（0 = 根本没改到，>1 = 改多了）。\n"
-            "  · 改完验效果，工具返回成功不算数：界面用 verify_ui 截图看（宽高量不出「看不看得见」，要取像素）；接口真发一次请求、贴关键字段；数据查回实际值、不查标志位。没验成就说没验成，不许说「已完成」。\n"
-            "拿不准怎么验，翻 skills/改完必验.md。"
-        )
+        blocks.append(_prompt("step.rules", _STEP_RULES))
 
         # Block 1: 身份与行为规则
         # 2026-10-26：「重要事项」不再放这里（曾是 Block 1【对我很重要的事】）。
@@ -8910,10 +9455,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             blocks.append(_vocab("matters_title") + "\n" + "\n".join(_info_lines))
 
         # Block 2.05: 交互（一行提示，省上下文；需要时 discover_tools('interaction')）
-        blocks.append(
-            "━━━ 交互 ━━━\n"
-            "遇到必须用户拍板的决策：discover_tools('interaction') 后调 ask_user 暂停等回答。能自己决定的不要问。"
-        )
+        blocks.append(_prompt("interaction.hint", _INTERACTION_HINT))
 
         # Block 2.1: 任务DAG锚点 — 当前话题关联的流程图状态
         try:
@@ -9062,9 +9604,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # 无归属按跨任务处理：误标无害，漏标有害
                 _rows = _conn.execute(
                     "SELECT id, text, tags, topic_id, event_time, importance, authority_level, "
-                    "created_at FROM memory_fragments "
+                    "created_at, embedding FROM memory_fragments "
                     "WHERE layer='story' AND dirty=1 "
-                    "ORDER BY (event_time IS NULL), substr(event_time,1,10) DESC, created_at DESC LIMIT 8"
+                    "ORDER BY (event_time IS NULL), substr(event_time,1,10) DESC, created_at DESC LIMIT 40"
                 ).fetchall()
                 _conn.close()
 
@@ -9084,8 +9626,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         _other = " [别的任务]" if _is_other else ""
                         text = r["text"] or ""
                         # 紧凑时间线：取第一句做摘要，限 60 字
-                        _first_sent = re.split(r"[。！？!?]", text)[0].strip() if text else ""
-                        _sum = _first_sent[:60] + "…" if len(_first_sent) > 60 else _first_sent
+                        _sum = _story_digest(text, limit=64)
                         _et = r["event_time"] or ""
                         _et_disp = _et.replace(" ~ ", "~") if _et else ""
                         story_lines.append(f"📖 {_et_disp} {_sum}{auth}{_other}")
@@ -9108,8 +9649,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not _skip:
                     import time as _time
                     recall_ctx = message[:300]
+                    # 故事层在这里召回是白占名额：Block5b 紧接着就把 story 全丢掉，
+                    # 而 Block5a 已有独立的 5 条常驻故事槽。实测 6 条查询里 3 条
+                    # 的 top8 被 reflection_story 占据 → 记忆槽实际是从空池里选的。
+                    # 🔴 2026-11-24：上文锚。指代式提问（"你忘了""那件事"）里
+                    #   一个可检索内容词都没有 —— 病例里那两句的正确答案分别排
+                    #   第 1400 / 614 名，靠任何排序改进都救不回来，因为
+                    #   信息根本不在查询里。这里把同话题最近几轮用户原话一起
+                    #   拿去算相关性（取 max，只做加法）。
+                    try:
+                        _hint = store.recent_user_hint(tid, exclude_text=message)
+                    except Exception:
+                        _hint = ""
                     all_fragments = store.recall(recall_ctx, top_k=15, threshold=0.35,
-                                                 current_topic=tid)
+                                                 current_topic=tid,
+                                                 exclude_layers=("story",),
+                                                 context_hint=_hint)
                     # 记忆 Block 只显示 core + knowledge，story 已在 Block 5a 常驻
                     non_stories = [f for f in all_fragments if (f.get("layer") or "core") != "story"]
                     # 本任务的重要信息已经在 Block「该任务重要的信息」里逐条列出，
@@ -9120,6 +9675,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if not (f.get("source") == "task_matter"
                                 and f.get("topic_id") == tid)
                     ]
+                    # 🔴 2026-11-10：结构化数据不配占记忆槽位。
+                    #    task_template 是整段 JSON DAG（实测 66 条、均 1885 字），
+                    #    它的入口是 load_task_template；task_root 是「开始话题：X」这类
+                    #    程序生成的标题（120 条），不是记忆。两种都留在库里（工具仍能取），
+                    #    只是不进"当下帧"——每塞一条就挤掉一条真教训。
+                    non_stories = [
+                        f for f in non_stories
+                        if f.get("source") not in ("task_template", "task_root")
+                    ]
 
                     if non_stories:
                         now_ts = _time.time()
@@ -9129,23 +9693,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         # store 层已完成 relevance 排序 + MMR 去重；注入层再乘 recency^0.10 等因子
                         # 会跨数量级扰动，把"老而准"的记忆按下去。故此处不再重排。
                         # 保留：同 topic≤2 多样性裁剪 + 权威知识保底（下方逻辑不变）
-                        # 同 topic 最多 2 条，保证多样性
+                        # 同 topic 最多 2 条，保证多样性。
+                        # 🔴 2026-11-10：「无话题」不是一个话题，不能占桶。
+                        #   知识晶体绝大多数 topic_id 为 NULL（写的时候本来就不挂任务），
+                        #   旧写法 `or "_none_"` 把它们全塞进同一个桶、上限 2 条 ——
+                        #   于是整个知识库每轮最多只能进 2 条，实测「杰理 OTA 打包」
+                        #   5 个名额只填满 4 个（2 条知识 + 2 条工具坑），第 3 条知识被裁。
                         topic_count = {}
                         selected = []
                         for f in non_stories:
-                            ftid = f.get("topic_id") or "_none_"
-                            if topic_count.get(ftid, 0) >= 2:
-                                continue
-                            topic_count[ftid] = topic_count.get(ftid, 0) + 1
+                            ftid = f.get("topic_id")
+                            if ftid:
+                                if topic_count.get(ftid, 0) >= 2:
+                                    continue
+                                topic_count[ftid] = topic_count.get(ftid, 0) + 1
                             selected.append(f)
                             if len(selected) >= 5:
                                 break
-                        # 权威知识保底：行为准则类 knowledge 不赌语义召回（间接表达召回不了），
-                        # 按 weight*importance 取前2补进注入，已在 selected 的跳过
+                        # 常驻约束：只有 source='constraint' 有资格"永远在场"。
+                        # 跨话题的加相关性门控（2026-11-10：实测 8 个话题全被塞进
+                        # 同一条蓝牙硬件约束 + 两条 8 月的自我批评，真正知识一条没进）。
                         try:
                             _guar = store.recall_guaranteed(
                                 exclude_ids={f.get("id") for f in selected}, cap=2,
-                                topic_id=tid)
+                                topic_id=tid, query=message)
                             if _guar:
                                 selected.extend(_guar)
                         except Exception as _ge:
@@ -9157,6 +9728,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         # 这是将来训排序器的唯一数据来源：推了谁 → 后来被引用没 → 任务成没成。
                         try:
                             import json as _json, os as _os
+                            # 2026-12-02：候选 id 集合，供 candidates 标 chosen（做 bandit 负样本）
+                            _chosen_ids = {f.get("id") for f in selected}
                             _push_rec = {
                                 "ts": _time.strftime("%Y-%m-%d %H:%M:%S"),
                                 "epoch": now_ts,
@@ -9178,6 +9751,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                     }
                                     for f in selected
                                 ],
+                                # ── 2026-12-02 补齐 bandit / off-policy 所需字段 ──
+                                # propensity：当前是确定性排序策略（relevance 排序 + MMR +
+                                #   保底2条），入选概率恒 1.0、落选恒 0.0，没有随机性。
+                                #   如实记下来，不假装有探索。将来引入 ε-greedy 后，
+                                #   这里换成每条真实的入选概率，IPS/SNIPS 才算得出来。
+                                "policy": "det_v1_5factor_mmr_guaranteed",
+                                "propensity": 1.0,
+                                "propensity_note": "deterministic: chosen=1.0, rejected=0.0",
+                                # candidates：候选池全量快照（限20条），带 chosen 标记。
+                                #   这是负样本的唯一来源 —— 只有 selected 的话，永远学不出
+                                #   "什么不该推"。
+                                "candidates": [
+                                    {
+                                        "id": _c.get("id"),
+                                        "layer": _c.get("layer") or "core",
+                                        "relevance": round(float(_c.get("relevance")
+                                                                  or _c.get("_relevance") or 0.0), 4),
+                                        "chosen": _c.get("id") in _chosen_ids,
+                                        "text_head": (_c.get("text") or "")[:40],
+                                    }
+                                    for _c in non_stories[:20]
+                                ],
+                                # used_after_recall：下一轮由回填逻辑改写。
+                                #   null=还没判 / True=后来用上了 / False=推了没用。
+                                #   判据必须挂在行为上（回复提到 / 打开文件 / 进了产出），
+                                #   不能用主模型打分 —— 否则学成"推讨喜的"。
+                                "used_after_recall": None,
                             }
                             _push_log = _os.path.join(
                                 _os.path.dirname(_os.path.abspath(__file__)),
@@ -9187,7 +9787,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         except Exception as _le:
                             print(f"[memory] push log failed: {_le}")
 
+                        # 🔴 2026-11-10：同主题档案会互斥（VM_LEN 一条要 ≥64K 让
+                        #   rcsp PASS，另一条教 8K 缩包），模型读到两条会各信一半。
+                        #   实测加这一行后，它给出"走 BLE rcsp 用 64K / 只要包小用 8K"的
+                        #   取舍表，而不是盲选一个。
+                        # ⚠️ 2026-11-13：这行原来写在 mem_lines = [] **之前**，
+                        #   UnboundLocalError 被外层 except 吞成「[memory] recall failed」，
+                        #   整个记忆块从此不再注入（一行提示毁掉整块记忆）。
+                        #   顺序不能反：先建列表，再 append。
                         mem_lines = []
+                        mem_lines.append(
+                            "同一主题有多条记录且结论冲突时，以日期最新者为准，"
+                            "并说明你采信哪条、旧的那条错在哪。")
                         for f in selected:
                             ts = f.get("ts", "")
                             auth = " ★" if f.get("authority_level", 0) >= 1 else ""
@@ -9196,17 +9807,92 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             # knowledge 层标记 📚（成体系知识，文本可能较长，截到 200 字）
                             layer = f.get("layer") or "core"
                             is_knowledge = layer == "knowledge"
-                            layer_mark = " 📚" if is_knowledge else ""
+                            # 2026-11-13：知识页拆成「笔记」后，注入的是命中的那一段，
+                            # 不是整页。笔记自带自称（【根因】【判据】…）+ 出处锚点，
+                            # 模型据此知道"这是第几节，要看全文去翻哪一页"。
+                            is_note = (f.get("link_type") == "note_of")
+                            # 2026-11-13：顺藤摸瓜摸出来的条目（笔记→册 / 同节兄弟）。
+                            # 必须标出来，否则模型分不清"直接命中"和"同一个话题里顺出来的"，
+                            # 会把扩展条目当成用户问题的正面回答。
+                            _expand = f.get("_expand") or ""
+                            if is_note:
+                                layer_mark = " 📝"
+                            elif is_knowledge:
+                                layer_mark = " 📚"
+                            else:
+                                layer_mark = ""
+                            if _expand:
+                                layer_mark += "🔗%s" % _expand
                             text = f['text']
-                            if is_knowledge and len(text) > 200:
-                                text = text[:200] + "…"
+                            # 🔴 2026-11-24：这里原来是 `text[:300]` 从头截。实测库里
+                            #   489 条 >300 字的活记忆，**52% 的结论句只出现在第 260 字
+                            #   之后** —— 从头砍等于专门砍掉结论，模型读到的是背景铺陈。
+                            #   所以改成按当前问题挑关键句（memory/text_compact.py），
+                            #   字数反而更少（300→160），密度更高。
+                            #   不适用挑句的两类，保持原样：
+                            #   · is_note：笔记自带【根因】【判据】自称，挑句会把自称切掉
+                            #   · 上册：目录条目，章节清单必须连续
+                            try:
+                                from memory.text_compact import compact as _compact
+                            except Exception:
+                                _compact = None
+                            if is_note:
+                                if _compact and len(text) > 260:
+                                    text = _compact(text, message, budget=220)
+                                elif len(text) > 260:
+                                    text = text[:260] + "…"
+                                _ref = (f.get("user_tag") or "").strip()
+                                _pid = f.get("parent_id")
+                                if _pid and _ref:
+                                    text = text + "（见 #%s %s）" % (_pid, _ref)
+                                elif _pid:
+                                    text = text + "（见 #%s）" % _pid
+                            elif _expand == "上册" and len(text) > 420:
+                                # 上册是目录条目：标题 + 章节清单都在前 120 字内，
+                                # 摘要留 300 字够模型判断"要不要翻这本"。
+                                text = text[:420] + "…"
+                            elif is_knowledge:
+                                if _compact:
+                                    text = _compact(text, message, budget=170)
+                                elif len(text) > 200:
+                                    text = text[:200] + "…"
+                            elif _compact:
+                                text = _compact(text, message, budget=160)
+                            elif len(text) > 300:
+                                text = text[:300] + "…"
                             # 跨任务来源必须标出来（与叙事记忆块同一做法）：任务重要信息
                             # 一旦跨任务浮现，不加标记就等于冒充"本任务的约束"，而它其实
                             # 可能是另一个任务的专用参数。隔离靠标注，不靠硬拦。
                             _ftid = f.get("topic_id") or ""
                             other_mark = " [别的任务]" if (_ftid and tid and _ftid != tid) else ""
+                            _tag0 = [x.strip() for x in (f.get("tags") or "").replace("，", ",").split(",") if x.strip()]
+                            _tag_mark = " · " + _tag0[0][:12] if _tag0 else ""
                             mem_lines.append(
-                                f"[{ts[:8]} {ts[8:14]}]{layer_mark} {text}{auth}{decay_mark}{other_mark}")
+                                f"[{ts[4:6]}-{ts[6:8]} {ts[8:10]}:{ts[10:12]}{_tag_mark}]{layer_mark} {text}{auth}{decay_mark}{other_mark}")
+                        # ── 记忆地图（2026-11-10）─────────────────────────
+                        # 用户要的"打一个 B"：只给**主题词 + 条数**，不给正文、不占名额。
+                        # 高门槛保住了内容精度，代价是多数轮次记忆块为空；但"空"不等于
+                        # "没有"——空帧至少要告诉模型"哪个抽屉有东西，要挖自己挖"。
+                        if len(selected) < 3:
+                            try:
+                                _mm = store.memory_map(message)
+                                _hit = _mm.get("hits") or []
+                                if _hit:
+                                    mem_lines.append(
+                                        "〔记忆地图〕本句涉及 %s，库里分别有 %s 条原文；"
+                                        "要细节用 crystal_recall 挖，不要凭印象答。"
+                                        % ("、".join("「%s」" % t for t, _ in _hit),
+                                           " / ".join(str(n) for _, n in _hit)))
+                                elif not selected and _mm.get("total"):
+                                    _tp = _mm.get("topics") or []
+                                    mem_lines.append(
+                                        "〔记忆地图〕可挖 %s 条（知识晶体 %s 条），主题分布：%s。"
+                                        "有具体要查的用 crystal_recall(关键词)，不要凭印象答。"
+                                        % ("{:,}".format(_mm["total"]),
+                                           _mm.get("know") or 0,
+                                           " · ".join("%s %d" % (t, n) for t, n in _tp)))
+                            except Exception as _ce:
+                                print(f"[memory] memory_map failed: {_ce}")
                         if mem_lines:
                             mem_lines.append("")
                             mem_lines.append(_vocab("memory_tool_hint"))
@@ -9252,7 +9938,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         # Block 6: 网络端口
         ips = get_ips(self.port)
-        blocks.append(_vocab("network_title") + "\n" + "地址:\n  · " + "\n  · ".join(ips))
+        _net_block = _vocab("network_title") + "\n" + "地址:\n  · " + "\n  · ".join(ips)
+        # 2026-12-02：召回日志统计 + 回填判定。
+        # 为什么要显示：日志已经写了 1408 次，但从来没人读过 —— 不可见的指标
+        # 等于不存在。把它摆在每轮都看得到的地方，"推得准不准"才从感觉变成事实。
+        try:
+            # 2026-12-02：先把上一轮的"用没用"回填了，再统计 —— 这样面板上的
+            # 数字永远是最新的。两步都在 try 里：失败不影响主 prompt 一个字。
+            from memory.recall_judge import judge_and_append as _recall_judge
+            from memory.recall_stats import (format_line as _recall_fmt,
+                                             invalidate_cache as _recall_inval)
+            try:
+                if _recall_judge(topic_id=tid):
+                    _recall_inval()  # 有新判定 → 统计缓存作废
+            except Exception as _je:
+                print(f"[memory] recall judge failed: {_je}")
+            _recall_txt = _recall_fmt()
+            if _recall_txt:
+                # format_line 自己带缩进层次（📥 首行 + └ 次行），此处不再添缩进
+                _net_block += "\n" + _recall_txt
+        except Exception as _re:
+            print(f"[memory] recall stats failed: {_re}")
+        blocks.append(_net_block)
 
         # Block 7: 任务草稿纸 — 任务自带便签
         draft_path = os.path.join(ROOT_DIR, "data", "drafts", f"{tid[:8]}.md")
@@ -9273,18 +9980,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # intermediate / response），不再靠 system prompt 让模型自觉。
 
         # Block: 工具折叠引导
-        blocks.append(
-            "【工具使用】\n"
-            "常驻工具: web_search/bash/read_file/edit_file/remember/current_topic 等 ~40 个，直接调用\n"
-            "折叠分组: 先 discover_tools(group) 取 schema，再 execute_advanced_tool(name, args) 执行\n"
-            "可用分组:\n"
-            "  · task_management (任务管理)\n"
-            "  · task_dag_advanced (DAG高级)\n"
-            "  · memory_advanced (记忆高级/技能管理)\n"
-            "  · mindmap_advanced (思维导图高级)\n"
-            "  · domain_book (领域书页面CRUD)\n"
-            "  · misc (图片/模板/热重载)"
-        )
+        blocks.append(_prompt("tools.guide", _TOOLS_GUIDE))
 
         # ── Attention focus level filter ──
         # 每个 block 标题映射到注意力等级（1-15），等级越高越重要。
@@ -9630,7 +10326,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             tools.file_tools.set_extra_roots([_output_dir] if _output_dir else [])
         except Exception as _od_err:
-            print(f"[workspace] ⚠️ set_extra_roots 失败（老工具模块？）: {_od_err}")
+            print(f"[workspace] [!] set_extra_roots 失败（老工具模块？）: {_od_err}")
         # Cancel event — allows /api/stop-thinking to interrupt streaming
         cancel_evt = threading.Event()
         with _cancel_lock:
@@ -9695,6 +10391,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return _d
 
         turn = 0
+        # 2026-12-02：召回答卷用的工具链证据。整轮累积，问卷靠它判断
+        # 「推的记忆到底有没有影响我的动作」——比正文里提没提硬得多。
+        _round_tools = []
         # 系统注入的动态状态（时间/任务图/记忆/上下文用量）：每轮变，只能追在 messages 末尾，
         # 不能进 system —— 否则前缀缓存全废。用可变容器让 loop 内降级时也能更新。
         _dyn_state = {"text": "", "injected": False, "segs": [], "msg": None}
@@ -9729,9 +10428,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if _dyn_state.get("injected"):
                 _m = _dyn_state.get("msg")
                 if _m is not None:
-                    _m["content"] = _DYN_PREFIX + "\n\n" + _t
+                    _m["content"] = _prompt("inject.prefix", _DYN_PREFIX) + "\n\n" + _t
                 return _msgs
-            _m = {"role": "user", "content": _DYN_PREFIX + "\n\n" + _t}
+            _m = {"role": "user", "content": _prompt("inject.prefix", _DYN_PREFIX) + "\n\n" + _t}
             _msgs.append(_m)
             _dyn_state["msg"] = _m
             _dyn_state["injected"] = True
@@ -10369,7 +11068,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if _turn_thinking.strip():
                             _partial["reasoning_content"] = _turn_thinking
                         msgs.append(_partial)
-                        msgs.append({"role": "user", "content": _CONTINUE_HINT})
+                        msgs.append({"role": "user", "content": _prompt("continue.hint", _CONTINUE_HINT)})
                         # ④ 续写不再免费：消耗轮次预算，杜绝 132 分钟式空转。
                         remaining -= 1
                         print(f"[agent] output budget recovery {_recovery['used']}/{_recovery['max']}: "
@@ -10572,6 +11271,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if cancel_evt.is_set():
                     break
                 args = dict(tc["arguments"])
+                # 录一笔工具链（召回答卷的证据）：name + 最能说明意图的那个参数。
+                # 记在 setdefault 注入之前 —— 要的是我原本想干什么，不是系统补的。
+                try:
+                    _a0 = args if isinstance(args, dict) else {}
+                    _arg0 = ""
+                    for _k0 in ("path", "file_path", "query", "command",
+                                "keyword", "pattern", "topic_id"):
+                        if _a0.get(_k0):
+                            _arg0 = str(_a0.get(_k0))
+                            break
+                    _round_tools.append({"name": tc["tool_name"],
+                                         "arg": _arg0[:120]})
+                except Exception:
+                    pass
                 if tc["tool_name"] in ("remember", "trace_memory",
                                        "edit_memory", "forget", "reinforce",
                                        "build_self_narrative"):
@@ -10588,7 +11301,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if tc["tool_name"] == "bash":
                     tools.bash.set_runtime_context(on_output=_on_tool_output,
                                                    tool_id=tc["tool_call_id"])
-                result = execute_tool(tc["tool_name"], args)
+                # 守护版：工具挂死不再吃掉整轮，用户插话也能立刻中断
+                result = execute_tool_guarded(tc["tool_name"], args,
+                                             cancel_evt=cancel_evt)
                 # Clear context and flush remainder
                 if tc["tool_name"] == "bash":
                     tools.bash.set_runtime_context(None, None)
@@ -10852,6 +11567,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _recovery["termination_kind"] = "completed"
             self.db.add_message(tid, "ai", full_response, args=_task_stats_args(),
                                 thinking=full_thinking, ts=time.time())
+            # 2026-12-02：召回答卷 —— 回复已落库，静默起一次独立调用，让"当下的我"
+            # 回顾这一轮推的记忆到底有没用上。为什么做在系统层而不是做成工具：
+            # 做成工具就得占我说话的上下文窗口；独立调用不占，用户全程无感。
+            # 为什么用 daemon 线程：填问卷要几秒，绝不能压着用户等回复。
+            # 全包 try：问卷出任何事都不许影响已经发出的回复。
+            try:
+                from memory.recall_survey import run_survey_async as _recall_survey
+                _recall_survey(tid, full_response, tools=_round_tools)
+            except Exception as _e:
+                print(f"[memory] recall survey skipped: {_e}")
             # 收尾这一轮也要留步 —— 但链在的时候已经由上面的 record(final=True) 写过了
             # （它那一步同时带着收尾结论和最后几轮的动作），这里只做兜底。
             if _chain is None:
@@ -11046,7 +11771,7 @@ def main():
         saved_last = db.get_meta("last_balance_cny")
         if saved_last:
             _last_balance_cny = float(saved_last)
-        print(f"[大眼X] Cost restored: ¥{_total_cost_cny:.4f}, {_total_tokens_global} tokens")
+        print(f"[大眼X] Cost restored: CNY {_total_cost_cny:.4f}, {_total_tokens_global} tokens")
     except Exception as e:
         print(f"[大眼X] Cost restore failed: {e}")
     # ── 一次性迁移：历史 total_cost 存的是 USD，统一转 CNY（×7）与新精确估价同单位 ──
@@ -11235,7 +11960,10 @@ def main():
             results.append(f"工具: {loaded} 个模块已加载/重载，共 {len(get_tool_defs())} 个工具")
         if tool_errors:
             results.append("⚠️ 工具模块重载失败 %d 个 —— %s" % (len(tool_errors), "; ".join(tool_errors[:5])))
-        else:
+        elif not loaded:
+            # 原来这里是裸 else，紧跟在 if tool_errors 后面 ⇒ 只要没报错就永远追加
+            # 「工具: 无模块可加载」，即使上一行刚说加载了 53 个。模型读回执会以为
+            # 热加载没生效，进而重试或改用重启 —— 2026-11-13 实测它据此判断"没有待加载的东西"。
             results.append("工具: 无模块可加载")
         # Re-load MCP servers (pick up new mcp_servers.json)
         try:

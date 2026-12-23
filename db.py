@@ -615,6 +615,33 @@ class Database:
         self._execute("UPDATE topics SET cat_id=? WHERE id=?", (cid or "", tid))
         self._commit()
 
+    def reorder_categories(self, ids):
+        """按给定顺序把 sort 重写成 1..N（拖动排序）。
+
+        传来的 ids 允许不完整、含已删除的 id：以「传来的顺序优先、其余按原 sort 跟在后」
+        重建整条序列。不能照单全收 —— 撞号的 sort 会让 ORDER BY sort 的结果变成
+        随机顺序，用户拖完之后列表会诡异地跳动。
+        🔴 只动 sort 列，不碰任务、不碰 updated_at：分类顺序纯属导航偏好。
+        """
+        if not isinstance(ids, (list, tuple)):
+            raise ValueError("ids 必须是数组")
+        exist = [r["id"] for r in self._fetchall(
+            "SELECT id FROM topic_categories ORDER BY sort ASC, created_at ASC")]
+        exist_set = set(exist)
+        seq, seen = [], set()
+        for raw in ids:
+            cid = str(raw or "").strip()
+            if cid and cid in exist_set and cid not in seen:
+                seen.add(cid)
+                seq.append(cid)
+        for cid in exist:
+            if cid not in seen:
+                seq.append(cid)
+        for i, cid in enumerate(seq, start=1):
+            self._execute("UPDATE topic_categories SET sort=? WHERE id=?", (i, cid))
+        self._commit()
+        return seq
+
 
     def settle_topic_usage(self, tid, settlement_id, cost, tokens):
         """Atomically settle one usage event once, including global totals."""

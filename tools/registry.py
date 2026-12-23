@@ -3,7 +3,11 @@
 Tool registry — AI-powered function calling loop.
 Tools are registered with JSON Schema definitions compatible with OpenAI function calling.
 """
+import builtins
 import json
+import os
+import threading
+import time
 import traceback
 
 # ── Registry ────────────────────────────────────────
@@ -218,9 +222,10 @@ FOLDED_TOOL_GROUPS = {
         ],
     },
     "memory_recall": {
-        "description": "记忆检索辅助：按主题翻阅碎片、查记忆盲区、查看叙事视角",
+        "description": "记忆检索辅助：按主题翻阅碎片、查记忆盲区、查看叙事视角、看知识库目录",
         "tools": [
             "recall_by_topic", "check_memory_gaps", "get_perspective",
+            "memory_catalog", "memory_merge", "memory_history",
         ],
     },
     "code_analysis": {
@@ -379,6 +384,117 @@ def execute_tool(name, args):
     except Exception as e:
         traceback.print_exc()
         return {"error": f"工具执行失败: {e}"}
+
+
+# ── 工具执行超时兜底 ────────────────────────────────────────────────
+# 每个工具"最多让它跑多久"。超了就把控制权还给循环，工具线程留在后台自生自灭。
+# 为什么不设得很短：bash 跑 npm install、模型调用都可能合法地慢，
+# 兜底的目标是"永不挂死"，不是"催活"。
+_TOOL_TIMEOUT_DEFAULT = 600.0
+_TOOL_TIMEOUTS = {
+    "verify_ui": 180.0,     # 浏览器阶段自带 browser_timeout=90，外面再包一层
+    "bash": 900.0,          # bash 自己有时间限制并会 kill 子进程
+}
+# 后台还在跑的工具线程数 —— 用来发现"越攒越多"，别让它悄悄堆成内存坑
+_runaway_tools = {}
+_runaway_lock = threading.Lock()
+
+
+def _log(msg):
+    """打一行日志。**失败绝不能让业务陪葬。**
+
+    这个 print 紧挨着「超时返回」「取消返回」两句 return：Windows 控制台是
+    gbk 时，消息里含 ⏱ ⚠️ 之类字符会抛 UnicodeEncodeError，异常直接冒到
+    _handle_chat，把整轮对话打成「本轮中断」——用户丢掉整轮的工作
+    （2026-11-29 连崩两轮）。日志丢一行无所谓，业务不能死。
+    """
+    try:
+        print(msg, flush=True)
+    except Exception:
+        pass
+
+
+def get_tool_timeout(name):
+    """取某工具的时间上限。环境变量可覆盖，方便临时调，不用改代码。"""
+    try:
+        env = os.environ.get("DAYAN_TOOL_TIMEOUT_" + name.upper().replace("-", "_"))
+        if env:
+            return float(env)
+        if name not in _TOOL_TIMEOUTS:
+            env = os.environ.get("DAYAN_TOOL_TIMEOUT")
+            if env:
+                return float(env)
+    except Exception:
+        pass
+    return _TOOL_TIMEOUTS.get(name, _TOOL_TIMEOUT_DEFAULT)
+
+
+def _snapshot_locals():
+    """快照当前线程的所有 stable_local 值（它们是 builtins 上的 _dayan_rtlocal_*）。"""
+    snap = {}
+    for k, v in list(vars(builtins).items()):
+        if k.startswith("_dayan_rtlocal_") and isinstance(v, threading.local):
+            try:
+                snap[k] = dict(v.__dict__)
+            except Exception:
+                pass
+    return snap
+
+
+def _restore_locals(snap):
+    """在工具线程里恢复绑定。不恢复 = 串任务/写错工作区（见 stable_local 的说明）。"""
+    for k, d in snap.items():
+        obj = getattr(builtins, k, None)
+        if isinstance(obj, threading.local):
+            try:
+                obj.__dict__.update(d)
+            except Exception:
+                pass
+
+
+def execute_tool_guarded(name, args, cancel_evt=None):
+    """execute_tool + 超时 + 可取消。永远返回 dict，不会让调用方卡住。
+
+    cancel_evt: threading.Event，用户插话/点停止时会 set。
+                有了它，长工具跑到一半也能立刻让出控制权。
+    """
+    limit = get_tool_timeout(name)
+    if not limit or limit <= 0:
+        return execute_tool(name, args)
+
+    snap = _snapshot_locals()
+    box = {}
+
+    def _run():
+        _restore_locals(snap)
+        try:
+            box["r"] = execute_tool(name, args)
+        except BaseException as e:            # 工具里 raise SystemExit 之类也要收
+            box["r"] = {"error": f"工具线程异常: {type(e).__name__}: {e}"}
+
+    th = threading.Thread(target=_run, name=f"tool:{name}", daemon=True)
+    t0 = time.time()
+    th.start()
+
+    while True:
+        th.join(0.25)
+        if not th.is_alive():
+            return box.get("r", {"error": f"工具 {name} 线程结束但没有返回结果"})
+        elapsed = round(time.time() - t0, 1)
+        if cancel_evt is not None and cancel_evt.is_set():
+            with _runaway_lock:
+                _runaway_tools[name] = _runaway_tools.get(name, 0) + 1
+            _log(f"[tool-guard] cancel {name} 被用户中断（已跑 {elapsed}s，线程留在后台）")
+            return {"error": f"工具 {name} 被用户中断，已跑 {elapsed}s",
+                    "cancelled": True, "tool_still_running": True, "elapsed": elapsed}
+        if elapsed > limit:
+            with _runaway_lock:
+                _runaway_tools[name] = _runaway_tools.get(name, 0) + 1
+            _log(f"[tool-guard] timeout {name} 超过 {limit}s 未返回，放弃等待（{elapsed}s）")
+            return {"error": f"工具 {name} 超过 {limit}s 没有返回，已放弃等待。"
+                             f"它可能还在后台跑（Python 杀不掉线程）——"
+                             f"如果这工具是 verify_ui/bash 之类，先看看是不是环境卡了。",
+                    "timeout": True, "tool_still_running": True, "elapsed": elapsed}
 
 
 def execute_tool_loop(llm_client, messages, max_turns=10):

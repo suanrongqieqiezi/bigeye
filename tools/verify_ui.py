@@ -27,6 +27,7 @@ see_image 的默认提问是「人物/发色/瞳色/服装」，对 UI 截图等
 """
 import json
 import os
+import threading
 import socket
 import sys
 import time
@@ -296,6 +297,316 @@ def _clip(s, n=2600):
     return s if len(s) <= n else s[:n] + f"…（截断，原 {len(s)} 字符）"
 
 
+def _py_exe():
+    """找一个带控制台的 python.exe。大眼常由 pythonw.exe 拉起，那个用管道会出岔子。"""
+    exe = sys.executable or ""
+    if exe.lower().endswith("pythonw.exe"):
+        cand = exe[: -len("pythonw.exe")] + "python.exe"
+        if os.path.exists(cand):
+            return cand
+    return exe or "python"
+
+
+def _kill_tree(proc):
+    """杀掉 worker 进程（连同它拉起的 driver 子树）。
+
+    2026-11-29 实测：先上 taskkill /T 会让超时路径从 1s 拖到 15s —— 因为 /T 要
+    遍历子树，而这台机器上 msedge 进程终止会被拦住（见下面常驻浏览器的说明），
+    taskkill 一直在那里等。所以顺序换成：先 proc.kill()（快、必成），
+    再用短超时的 taskkill /T 收尾。
+    """
+    import subprocess
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=2)
+    except Exception:
+        pass
+    if os.name != "nt" or proc.poll() is not None:
+        return          # 已经死了就走人，不再跑 taskkill（它在这台机上会慢慢磨到超时）
+    try:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                       capture_output=True, timeout=3)
+    except Exception:
+        pass
+
+
+# ── 常驻浏览器（CDP）────────────────────────────────────────────────
+# 为什么不是每次 launch：这台机器上 msedge 关不掉（见 verify_ui_browser.py 头部
+# 的实测记录），browser.close() 必卡、taskkill 也杀不掉，每调一次就漏一个僵尸。
+# 所以浏览器只起一个，之后所有调用都用 connect_over_cdp 复用它。
+_CDP_PORT = int(os.environ.get("DAYAN_CDP_PORT") or 9224)
+_CDP_URL = f"http://127.0.0.1:{_CDP_PORT}"
+_daemon_lock = threading.Lock()
+
+
+def _cdp_poisoned(port=None, timeout=1.5):
+    """连接前先筛一遍 target：带扩展 service worker 的浏览器会让 playwright 崩。
+
+    实测报错：BrowserType.connect_over_cdp: Connection closed while reading from the driver，
+    driver 里是 targetInfo: {type: "service_worker", url: "chrome-extension://...thunk.js"} 的断言。
+    Edge 的组件扩展会在浏览器跑一会儿后自己冒出来，所以必须每次连接前检查。
+    """
+    import urllib.request
+    port = port or _CDP_PORT
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=timeout) as r:
+            targets = json.loads(r.read().decode("utf-8", "replace"))
+    except Exception:
+        return None            # 查不到就别瞎判，交给后面的连接错误
+    bad = [t.get("url", "") for t in targets
+           if t.get("url", "").startswith("chrome-extension://")]
+    return bad or False
+
+
+def _cdp_alive(timeout=1.5):
+    """CDP 端口通不通。通了就说明浏览器还活着，可以直接连。"""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(_CDP_URL + "/json/version", timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", "replace"))
+    except Exception:
+        return None
+
+
+def _find_msedge():
+    """找 msedge.exe。playwright 的 channel="msedge" 里有同样的查找逻辑，这里手写一份，
+    为了能自己起进程（不经过 playwright 的 node driver）。"""
+    cands = [
+        os.path.join(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+                     "Microsoft", "Edge", "Application", "msedge.exe"),
+        os.path.join(os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+                     "Microsoft", "Edge", "Application", "msedge.exe"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Edge",
+                     "Application", "msedge.exe"),
+        os.path.join(os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+                     "Microsoft", "EdgeCore", "msedge.exe"),
+    ]
+    for c in cands:
+        if c and os.path.exists(c):
+            return c
+    return None
+
+
+def _ensure_browser_daemon(timeout=40):
+    """确保有一个常驻 headless 浏览器在跑，返回 (ok, info)。
+
+    起不来就是环境问题，直接返回原因，不装死 —— 上层据此报错比卡住强。
+    """
+    info = _cdp_alive()
+    if info:
+        bad = _cdp_poisoned()
+        if not bad:
+            return True, {"reused": True, "version": info.get("Browser")}
+        print(f"[verify_ui] 端口 {_CDP_PORT} 上的浏览器带了扩展 target {bad[:2]}，换端口重起")
+
+    with _daemon_lock:
+        info = _cdp_alive()          # 抢锁期间别人可能已经起好了
+        if info:
+            return True, {"reused": True, "version": info.get("Browser")}
+
+        exe = _find_msedge()
+        if not exe:
+            return False, {"error": "找不到 msedge.exe，无法起常驻浏览器"}
+
+        # profile 目录必须跟端口绑定：Chromium 单实例机制——同一个 user-data-dir
+        # 再起一个时，新进程会把请求交接给已存在那只然后自己退出，于是新端口永远
+        # 起不来（实测 9224 死等 40s，一个进程都没新增）。
+        profile = os.path.join(_root(), "data", f"verify_ui_profile_{_CDP_PORT}")
+        try:
+            os.makedirs(profile, exist_ok=True)
+        except Exception:
+            pass
+
+        cmd = [exe,
+               "--headless=new",
+               f"--remote-debugging-port={_CDP_PORT}",
+               f"--user-data-dir={profile}",
+               "--no-first-run", "--no-default-browser-check",
+               "--disable-extensions",
+               "--disable-component-extensions-with-background-pages",
+               "--disable-component-update",
+               "--disable-background-networking",
+               "--disable-backgrounding-occluded-windows",
+               "--disable-renderer-backgrounding",
+               "--disable-features=Translate,MediaRouter",
+               "about:blank"]
+        import subprocess
+        kw = {}
+        if os.name == "nt":
+            kw["creationflags"] = 0x00000008 | 0x00000200   # DETACHED_PROCESS|NEW_PROCESS_GROUP
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, **kw)
+        except Exception as e:
+            return False, {"error": f"起常驻浏览器失败: {type(e).__name__}: {e}"}
+
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            info = _cdp_alive(1.0)
+            if info and _cdp_poisoned() is False:
+                print(f"[verify_ui] 常驻浏览器就绪 pid={proc.pid} port={_CDP_PORT} "
+                      f"{round(time.time()-t0,1)}s")
+                return True, {"reused": False, "pid": proc.pid,
+                              "version": info.get("Browser"),
+                              "startup_s": round(time.time() - t0, 1)}
+            time.sleep(0.4)
+        return False, {"error": f"常驻浏览器 {timeout}s 内没把 CDP 端口 {_CDP_PORT} 起来",
+                       "pid": proc.pid}
+
+
+def _kill_by_profile_dir(marker):
+    """杀掉命令行里带 marker 的 msedge/node —— 认领自己那套浏览器。
+
+    为什么不能用 taskkill /T：Chromium 会 CREATE_BREAKAWAY_FROM_JOB 脱离父作业，
+    父子链断掉，/T 根本走不到它（实测 taskkill 直接报"没有此任务的实例"，
+    而 psutil 能看到 14 个还占着 2.2GB）。
+    """
+    marker = (marker or "").lower()
+    if not marker:
+        return 0
+    killed = 0
+    try:
+        import psutil
+    except Exception:
+        return 0
+    # 两遗：先只取进程名（便宜），筛出目标再取 cmdline（贵）。
+    # 直接 process_iter(["name","cmdline"]) 会为全机器每个进程都取 cmdline，
+    # 在这台机器上要好几秒 —— 超时路径本来就紧，不能再被它拖。
+    want = ("msedge.exe", "node.exe", "chrome.exe", "headless_shell.exe")
+    pids = []
+    for p in psutil.process_iter(["pid", "name"]):
+        try:
+            if (p.info["name"] or "").lower() in want:
+                pids.append(p.info["pid"])
+        except Exception:
+            pass
+    for pid in pids:
+        try:
+            p = psutil.Process(pid)
+            cmd = " ".join(p.cmdline() or []).lower()
+            if marker in cmd:
+                p.kill()
+                killed += 1
+        except Exception:
+            pass
+    if killed:
+        print(f"[verify_ui] 清掉 {killed} 个残留浏览器进程（profile 目录命中）")
+    return killed
+
+
+def _run_browser_phase(params, timeout=90):
+    """把浏览器阶段丢进子进程跑，超过 timeout 秒就砍进程树。永远返回 dict，不抛。
+
+    2026-11-29：browser.close() 永久阻塞（3/3 复现）→ 这条路径保证
+    「最多等 timeout 秒，然后一定拿到一个结果」，把控制权还给 agent 循环。
+    真正干活的代码在 tools/verify_ui_browser.py（子进程入口）。
+    """
+    import subprocess
+    import tempfile
+
+    tmpdir = tempfile.mkdtemp(prefix="verify_ui_")
+    pfile = os.path.join(tmpdir, "in.json")
+    ofile = os.path.join(tmpdir, "out.json")
+    try:
+        with open(pfile, "w", encoding="utf-8") as f:
+            json.dump(params, f, ensure_ascii=False)
+    except Exception as e:
+        return {"ok": False, "err": f"写子进程入参失败: {type(e).__name__}: {e}"}
+
+    # 给子进程一个专用 TEMP：playwright 的浏览器 profile 会落在里面，
+    # 于是"这套浏览器是我起的"变成可判定的（看命令行里有没有这个路径）。
+    profile_root = os.path.join(tmpdir, "prof")
+    try:
+        os.makedirs(profile_root, exist_ok=True)
+    except Exception:
+        pass
+    env = os.environ.copy()
+    env["TEMP"] = profile_root
+    env["TMP"] = profile_root
+
+    cmd = [_py_exe(), "-m", "tools.verify_ui_browser", pfile, ofile]
+    # 日志写文件，不用 PIPE：playwright 的 node driver 会继承并一直握住管道，
+    # 父进程 kill 掉 worker 后 communicate() 还得等 EOF，实测白白拖 11 秒。
+    p_out = os.path.join(tmpdir, "worker.out")
+    p_err = os.path.join(tmpdir, "worker.err")
+    t0 = time.time()
+    try:
+        f_out = open(p_out, "w", encoding="utf-8", errors="replace")
+        f_err = open(p_err, "w", encoding="utf-8", errors="replace")
+    except Exception as e:
+        return {"ok": False, "err": f"建日志文件失败: {type(e).__name__}: {e}"}
+    try:
+        proc = subprocess.Popen(cmd, cwd=_root(), stdout=f_out, stderr=f_err, env=env)
+    except Exception as e:
+        f_out.close()
+        f_err.close()
+        return {"ok": False, "err": f"起浏览器子进程失败: {type(e).__name__}: {e}"}
+
+    # 子进程干完活不会自己退出（它停在 _park()），所以这里不能等它 exit：
+    # 盯结果文件，文件一出现或者超时，就 taskkill /T 把 子进程+node driver+msedge
+    # 整棵树砍掉 —— 砍树就是"浏览器清理"，比 browser.close() 可靠（那个会卡死）。
+    deadline = time.time() + float(timeout)
+    finished = False
+    while time.time() < deadline:
+        if os.path.exists(ofile):
+            finished = True
+            break
+        if proc.poll() is not None:      # 子进程自己挂了（没来得及写结果）
+            break
+        time.sleep(0.1)
+    _kill_tree(proc)
+    # 注意：不再按 profile 目录清理。worker 现在是「连常驻浏览器」，根本不自己起浏览器；
+    # 而那个扫全机器 cmdline 的动作在卡死的进程上会阻塞好几秒（实测把 1s 的超时
+    # 路径拖到 10s+）。legacy 的 _kill_by_profile_dir 留着备用，但不在热路径上调。
+    try:
+        out_s, err_s = "", ""
+        for fh in (f_out, f_err):
+            try:
+                fh.close()
+            except Exception:
+                pass
+        try:
+            out_s = open(p_out, "r", encoding="utf-8", errors="replace").read()
+        except Exception:
+            pass
+        try:
+            err_s = open(p_err, "r", encoding="utf-8", errors="replace").read()
+        except Exception:
+            pass
+        if out_s.strip():
+            print("[verify_ui-worker-out] " + out_s.strip()[-300:])
+    except Exception:
+        out_s, err_s = "", ""
+    timed_out = not finished
+
+    elapsed = round(time.time() - t0, 1)
+    if timed_out:
+        return {"ok": False, "timeout": True, "elapsed": elapsed,
+                "err": f"浏览器阶段超过 {timeout}s 没返回，已kill进程树。"
+                       f"截图也许已落盘，但这一步不算验收成功。"}
+
+    if os.path.exists(ofile):
+        try:
+            with open(ofile, "r", encoding="utf-8") as f:
+                res = json.load(f)
+            res["elapsed"] = elapsed
+            if err_s:
+                res["worker_stderr"] = err_s[-800:]
+            return res
+        except Exception as e:
+            return {"ok": False, "elapsed": elapsed,
+                    "err": f"读子进程结果失败: {type(e).__name__}: {e}",
+                    "worker_stderr": (err_s or "")[-800:]}
+
+    return {"ok": False, "elapsed": elapsed,
+            "err": f"浏览器子进程没有产出（退出码 {getattr(proc, 'returncode', '?')}）",
+            "worker_stderr": (err_s or "")[-1500:],
+            "worker_stdout": (out_s or "")[-500:]}
+
+
 @register_tool(
     name="verify_ui",
     description=(
@@ -339,6 +650,8 @@ def _clip(s, n=2600):
                           "description": "true 则只截图+取事实，不花 LLM 看图（省时间，但只能查崩溃不能查好看）。"},
             "freeze": {"type": "boolean",
                        "description": "截图前冻结过渡动画，默认 true。要检查动画中间态时传 false。"},
+            "browser_timeout": {"type": "integer",
+                                "description": "浏览器阶段最长等待秒数，默认 90。到点强杀子进程并返回超时错误（不会挂住整轮）。"},
         },
         "required": [],
     },
@@ -346,7 +659,7 @@ def _clip(s, n=2600):
 def verify_ui(url=None, js=None, prep_js=None, theme=None, selector=None,
               full_page=False, width=1440, height=900, wait_ms=300,
               settle_ms=800, wait_for=None, points=None, question=None,
-              no_vision=False, freeze=True):
+              no_vision=False, freeze=True, browser_timeout=90):
     target = _resolve_url(url)
     if not target:
         return {"ok": False, "error": "没有 url，也没探测到本机在跑的大眼（9890/8765）。请显式传 url。"}
@@ -368,95 +681,35 @@ def verify_ui(url=None, js=None, prep_js=None, theme=None, selector=None,
     settle_info = None
     ok, err, title = False, None, None
 
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(channel="msedge", headless=True)
-            ctx = browser.new_context(
-                viewport={"width": int(width), "height": int(height)},
-                device_scale_factor=1,          # 像素坐标准确性靠它：缩放不为 1 时 points 会偏
-            )
-            page = ctx.new_page()
-            page.on("console", lambda m: console_errors.append(f"[{m.type}] {_clip(m.text, 300)}")
-                    if m.type in ("error", "warning") else None)
-            page.on("pageerror", lambda e: console_errors.append(f"[pageerror] {_clip(str(e), 300)}"))
-            # 资源 404/500 必须带 URL —— 浏览器的 console 只说「Failed to load resource」，
-            # 不说是哪个资源，等于没有信息（实测第一次就被这句卡住）。
-            page.on("response", lambda r: console_errors.append(f"[HTTP {r.status}] {_clip(r.url, 200)}")
-                    if r.status >= 400 else None)
+    # ── 浏览器阶段交给子进程，父进程只负责「到点砍树」──────────────────
+    # 2026-11-29 事故：verify_ui 在 browser.close() 上永久阻塞（同机 3/3 复现）。
+    # 截图 PNG 已经落盘，函数却永不返回 → 那个任务的 agent 循环卡死 8 小时，
+    # 用户中途插话「情况如何」也进不来（插话要等轮次结束才生效）。
+    # 线程杀不掉阻塞中的 C 调用，只有子进程能被 kill —— 所以整段搬走。
+    daemon_ok, daemon_info = _ensure_browser_daemon()
+    if not daemon_ok:
+        return {"ok": False, "error": daemon_info.get("error"),
+                "hint": "常驻浏览器起不来，verify_ui 没法截图。检查 msedge 是否装了/是否被杀软拦住。",
+                "browser": daemon_info}
 
-            page.goto(target, wait_until="domcontentloaded", timeout=45000)
-            title = page.title()
+    phase = _run_browser_phase({
+        "target": target, "js": js, "prep_js": prep_js, "theme": theme,
+        "selector": selector, "full_page": bool(full_page),
+        "width": int(width), "height": int(height),
+        "wait_ms": wait_ms, "settle_ms": settle_ms, "wait_for": wait_for,
+        "points": points or [], "freeze": freeze, "shot": shot,
+        "cdp_url": _CDP_URL,
+    }, timeout=browser_timeout)
 
-            if wait_for:
-                try:
-                    page.wait_for_selector(wait_for, timeout=15000)
-                except Exception:
-                    console_errors.append(f"[verify] wait_for 超时: {wait_for}")
-            if wait_ms:
-                page.wait_for_timeout(int(wait_ms))
-
-            settle_info = None
-            if settle_ms:
-                try:
-                    settle_info = page.evaluate(_SETTLE_JS, int(settle_ms))
-                except Exception as e:
-                    settle_info = {"error": f"{type(e).__name__}: {e}"}
-
-            if prep_js:
-                try:
-                    page.evaluate(_wrap_js(prep_js))
-                    if settle_ms:
-                        # 点了按钮/展开了面板之后也得等它动完，否则截到的还是操作前的样子
-                        settle_info = page.evaluate(_SETTLE_JS, int(settle_ms))
-                except Exception as e:
-                    console_errors.append(f"[prep_js] {type(e).__name__}: {e}")
-
-            if theme:
-                # 项目铁律：切主题走页面自己的 setTheme()，直接改 data-theme 不生效（§96）
-                try:
-                    page.evaluate(
-                        "t => { if (typeof window.setTheme === 'function') { window.setTheme(t); return 'setTheme'; }"
-                        " document.documentElement.setAttribute('data-theme', t); return 'attr'; }",
-                        theme)
-                    page.wait_for_timeout(400)
-                except Exception as e:
-                    console_errors.append(f"[theme] {type(e).__name__}: {e}")
-
-            if freeze:
-                try:
-                    page.evaluate(_FREEZE_JS)
-                    page.wait_for_timeout(120)   # 冻结后让浏览器重绘一帧，否则截到冻结前的合成层
-                except Exception:
-                    pass
-
-            if js:
-                try:
-                    facts = page.evaluate(_wrap_js(js))
-                except Exception as e:
-                    facts = {"__error__": f"{type(e).__name__}: {e}"}
-
-            # selector 元素若在视口外，先滚进来 —— 否则截出来是一张空白
-            if selector:
-                try:
-                    page.locator(selector).first.scroll_into_view_if_needed(timeout=4000)
-                    page.wait_for_timeout(150)
-                except Exception:
-                    pass
-                page.locator(selector).first.screenshot(path=shot, timeout=15000)
-            else:
-                page.screenshot(path=shot, full_page=bool(full_page), timeout=20000)
-
-            # title 放到最后取：domcontentloaded 时前端还没改 <title>，早取会拿到模板里的旧值
-            try:
-                title = page.title()
-            except Exception:
-                pass
-            # 采样点必须在浏览器还开着时换算（要在页面里查 DOM 拿 rect）
-            resolved_points = _resolve_points(page, points, selector, full_page)
-            ok = True
-            browser.close()
-    except Exception as e:
-        err = f"{type(e).__name__}: {e}"
+    ok = bool(phase.get("ok"))
+    err = phase.get("err") or phase.get("error")
+    title = phase.get("title")
+    facts = phase.get("facts")
+    settle_info = phase.get("settle")
+    console_errors = phase.get("console_errors") or []
+    resolved_points = phase.get("resolved_points") or []
+    if phase.get("traceback"):
+        console_errors.append("[browser-worker] " + str(phase["traceback"])[-800:])
 
     result = {
         "ok": bool(ok and os.path.exists(shot)),
@@ -469,6 +722,10 @@ def verify_ui(url=None, js=None, prep_js=None, theme=None, selector=None,
         "pixels": _sample_pixels(shot, resolved_points) if os.path.exists(shot) else [],
         "console_errors": _dedup_errors(console_errors)[:20],
     }
+    result["daemon"] = daemon_info
+    result["browser"] = {k: phase.get(k) for k in
+                         ("elapsed", "timeout", "worker_stderr", "worker_stdout")
+                         if phase.get(k)}
     if err:
         result["error"] = err
         return result

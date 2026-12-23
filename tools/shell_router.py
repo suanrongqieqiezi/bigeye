@@ -294,9 +294,9 @@ if __name__ == '__main__':
             bad.append((c, exp, got, desc, _why(c)))
     print(f'自测 {len(CASES)} 条，错 {len(bad)} 条')
     for c, e, g, d, w in bad:
-        print(f'  ❌ 期望 {e} 得到 {g}: {c!r}  ({d})  [{w}]')
+        print(f'  [x] 期望 {e} 得到 {g}: {c!r}  ({d})  [{w}]')
     if not bad:
-        print('  ✅ 全通过')
+        print('  [ok] 全通过')
     print(f'\nGit Bash: {find_git_bash()}')
     print(f'Git usr/bin: {find_git_usr_bin()}')
     for cmd, shell in [('ls -la | head -3', 'bash'), ('dir /b tools', 'cmd')]:

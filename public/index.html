@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="zh-CN" data-boot="1" data-page-node-id="hzPbVr5UDp2Fq46nd0z5aU"><head data-page-node-id="gRvZ5pwKU6TwclDsKAS4xI"><meta charset="UTF-8" data-page-node-id="02lQzWNOVvlEjWEoT6HFgg"><meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" data-page-node-id="6n6issgLPHhJ2YQqmH7cur"><title id="pageTitle">AI</title>
+<!DOCTYPE html><html lang="zh-CN" data-boot="1" data-page-node-id="hzPbVr5UDp2Fq46nd0z5aU"><head data-page-node-id="gRvZ5pwKU6TwclDsKAS4xI"><meta charset="UTF-8" data-page-node-id="02lQzWNOVvlEjWEoT6HFgg"><meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" data-page-node-id="6n6issgLPHhJ2YQqmH7cur"><link rel="icon" type="image/png" href="/icon.png"><title id="pageTitle">AI</title>
 <style>:root{
   --bg:#0a0a0a;
   --surface:#0a0a0a;
@@ -179,25 +179,130 @@ html[data-theme="white"] #topicList mark{background:rgba(15,157,143,.18);color:#
 .act-cat{background:var(--surface3);color:var(--text)}
 .act-rename{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#04241f}
 .topic-swipe-open .topic-actions{transform:translateX(0)}
-/* ── 侧栏分类组头（2026-11-06）────────────────────────────────
-   组头本身是一行纯文字，不铺材质、不吃 --mat-*（内容层）。
-   🔴 左边 padding 12px = .topic-item 的 padding-left：折叠三角与卡片标题同一竖线，
-      差 1px 在白主题下会被看成"整列歪了"。 */
-.cat-head{display:flex;align-items:center;gap:5px;padding:9px 10px 4px 12px;margin-top:2px;border-radius:8px;cursor:pointer;user-select:none;-webkit-user-select:none}
+/* ── 侧栏分类卡片（D 方案 · 2026-11-11）──────────────────────────
+   旧组头是 26px 的纯文字行（padding 9+4 + 13px 字高）：292px 的栏里
+   点中它得精瞄，点偏了只静默重画一次，看起来就是"点了没反应"。
+   现在整卡 ≥46px、两行信息（名称+条数 / 最近一条任务），并且可拖：
+     拖卡片     = 调整分类顺序（写 topic_categories.sort）
+     拖任务进来 = 归档（写 topics.cat_id，走已有 /api/topic/category）
+   🔴 类名仍叫 .cat-head：_catCollapsed 的 key、catMenu 调用点、
+      `#topicList>.cat-head:first-child` 全按它找节点，改名会静默失效。 */
+.cat-head{display:flex;align-items:center;gap:4px;padding:7px 6px 7px 3px;margin:3px 0 2px;border-radius:11px;cursor:pointer;user-select:none;-webkit-user-select:none;border:1px solid var(--border);background:var(--surface2);transition:background .14s,border-color .14s,box-shadow .12s}
+.cat-head:hover{background:var(--surface3);border-color:var(--border2)}
 #topicList>.cat-head:first-child{margin-top:0}
-.cat-head .ch-cv{width:9px;height:9px;flex:0 0 9px;color:var(--tdim);opacity:.85}
-.cat-head .ch-ico{width:13px;height:13px;flex:0 0 13px;color:var(--tdim);opacity:.9}
-.cat-head .ch-nm{font-size:12px;font-weight:600;color:var(--text);opacity:.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.cat-head .ch-n{font-size:10.5px;color:var(--tdim);opacity:.7;flex:0 0 auto}
-.cat-head .ch-more{margin-left:auto;flex:0 0 auto;width:20px;height:20px;display:flex;align-items:center;justify-content:center;border:none;background:transparent;color:var(--tdim);font-size:14px;line-height:1;padding:0;border-radius:6px;cursor:pointer;opacity:0;transition:opacity .15s,background .15s,color .15s}
+/* 折叠三角的可点区靠 padding 撑到 23×23：几何上它是图标，语义上它是按钮。
+   is-folded 时整卡一起旋转 90°，和卡内内容展开/收起是同一拍。 */
+.cat-head .ch-cv{width:11px;height:11px;flex:0 0 11px;color:var(--tdim);opacity:.85;padding:6px;box-sizing:content-box;border-radius:7px;transition:transform .16s,background .14s,color .14s}
+.cat-head .ch-cv:hover{background:var(--hover);color:var(--text)}
+.cat-head.is-folded .ch-cv{transform:rotate(-90deg)}
+.cat-head .ch-ico{width:14px;height:14px;flex:0 0 14px;color:var(--tdim);opacity:.9}
+.cat-head .ch-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.cat-head .ch-r1{display:flex;align-items:center;gap:6px;min-width:0}
+.cat-head .ch-nm{font-size:12.5px;font-weight:650;line-height:1.3;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.cat-head .ch-n{flex:0 0 auto;font-size:10px;line-height:1.55;color:var(--tdim);background:var(--hover);border-radius:5px;padding:0 5px;font-variant-numeric:tabular-nums}
+/* 第二行是"最近一条任务"而不是说明文字 —— 分类卡片要靠内容被认出来，
+   光有名字的话「科技视频」和「科技视频·论文核实」在 200px 里长得一样。 */
+.cat-head .ch-sub{font-size:10.5px;line-height:1.35;color:var(--tdim);opacity:.72;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* ⋯ 从 opacity:0 改成常显淡色：D 方案的核心诉求是"点得动"，
+   一个看不见的入口等于没有入口。 */
+.cat-head .ch-more{flex:0 0 auto;width:20px;height:24px;display:flex;align-items:center;justify-content:center;border:none;background:transparent;color:var(--tdim);font-size:14px;line-height:1;padding:0;border-radius:6px;cursor:pointer;opacity:.45;transition:opacity .15s,background .15s,color .15s}
 .cat-head:hover .ch-more{opacity:.9}
 .cat-head .ch-more:hover{background:var(--hover);color:var(--text)}
-@media(hover:none){.cat-head .ch-more{opacity:.85}}
-.cat-head.is-uncat .ch-nm{font-weight:500;color:var(--tdim);opacity:.95}
+@media(hover:none){.cat-head .ch-more{opacity:.8}}
+.cat-head.is-uncat{background:rgba(var(--warn-rgb),.06);border-color:rgba(var(--warn-rgb),.26)}
+.cat-head.is-uncat:hover{background:rgba(var(--warn-rgb),.11);border-color:rgba(var(--warn-rgb),.44)}
+.cat-head.is-uncat .ch-nm{font-weight:600;color:var(--warn)}
+.cat-head.is-uncat .ch-sub{opacity:.85;color:var(--warn)}
+/* 拖动态三选一，同一时刻只留一个：
+     is-dragging = 正在被拖的源卡片（半透明，表示"它要离开原位"）
+     drop-before / drop-after = 排序落位线（2px inset，贴着卡片的上下边）
+     drop-into  = 任务拖进来时的投放区（整卡高亮 + 描边） */
+.cat-head.is-dragging{opacity:.4}
+.cat-head.drop-before{box-shadow:inset 0 2px 0 0 var(--accent);border-color:rgba(var(--accent-rgb),.5)}
+.cat-head.drop-after{box-shadow:inset 0 -2px 0 0 var(--accent);border-color:rgba(var(--accent-rgb),.5)}
+.cat-head.drop-into{background:rgba(var(--accent-rgb),.16);border-color:rgba(var(--accent-rgb),.62);box-shadow:0 0 0 1px rgba(var(--accent-rgb),.3)}
+.topic-swipe.is-dragging{opacity:.35}
+/* 待归类横幅：389 条(65%)躺在未分类里不是数据问题，是流程问题 ——
+   归档一次要点三次（hover→分类→选），成本高到没人愿意做。
+   拖拽把成本压到一次拖动，这行横幅负责把这件事说清楚。 */
+.sb-uncat-tip{display:flex;align-items:flex-start;gap:8px;margin:6px 0 8px;padding:9px 9px 9px 10px;border-radius:11px;background:rgba(var(--warn-rgb),.08);border:1px solid rgba(var(--warn-rgb),.28);cursor:pointer;transition:background .14s,border-color .14s}
+.sb-uncat-tip:hover{background:rgba(var(--warn-rgb),.14);border-color:rgba(var(--warn-rgb),.5)}
+.sb-uncat-tip .ut-ico{flex:0 0 14px;width:14px;height:14px;color:var(--warn);opacity:.95;margin-top:1px}
+.sb-uncat-tip .ut-b{flex:1;min-width:0}
+.sb-uncat-tip .ut-t{font-size:11.5px;font-weight:650;color:var(--warn);line-height:1.35}
+.sb-uncat-tip .ut-d{font-size:10.5px;color:var(--tdim);line-height:1.45;margin-top:2px}
+.sb-uncat-tip .ut-x{flex:0 0 auto;width:16px;height:16px;display:flex;align-items:center;justify-content:center;border:none;background:transparent;color:var(--tdim);font-size:13px;line-height:1;padding:0;border-radius:5px;cursor:pointer;opacity:.55}
+.sb-uncat-tip .ut-x:hover{background:var(--hover);color:var(--text);opacity:1}
 .cat-seg{font-size:10.5px;color:var(--tdim);opacity:.7;padding:7px 12px 2px;letter-spacing:.02em}
 .cat-add{display:flex;align-items:center;gap:6px;padding:9px 12px;margin-top:2px;border-radius:8px;font-size:11.5px;color:var(--tdim);cursor:pointer;transition:background .15s,color .15s}
 .cat-add svg{width:12px;height:12px;flex:0 0 12px;opacity:.9}
 .cat-add:hover{background:var(--hover);color:var(--text)}
+/* ══ 侧栏工作台（E 方案 · 2026-11-11）══════════════════════════════
+   这一区的唯一职责：把默认视图里的对象数从 596 降到 8 左右。不新增导航层级。
+     再认 → 「全部任务」里的分类（从主导航降级为浏览）
+     回忆 → ⌘K 命令面板（服务端 /api/search，标题 + 正文都能命中）
+     最近 → 默认视图的 置顶 + 最近 5 条
+   三条路径互不重叠，任何一条单独失效都不至于让用户找不到任务。 */
+#sbChips{display:flex;gap:6px;padding:2px var(--sb-gutter) 8px;flex-shrink:0;overflow-x:auto;scrollbar-width:none}
+#sbChips::-webkit-scrollbar{display:none}
+.sb-chip{flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--tdim);font-size:11.5px;font-family:inherit;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .14s,color .14s,border-color .14s}
+.sb-chip b{font-weight:700;font-size:10.5px;opacity:.8;font-variant-numeric:tabular-nums}
+.sb-chip:hover{background:var(--hover);color:var(--text)}
+.sb-chip.on{background:rgba(var(--accent-rgb),.16);border-color:rgba(var(--accent-rgb),.42);color:var(--accent)}
+.sb-chip.on b{opacity:1}
+.sb-chip.warn{color:var(--warn,#f0b429);border-color:rgba(240,180,41,.32)}
+.sb-chip.warn.on{background:rgba(240,180,41,.18);border-color:rgba(240,180,41,.5);color:var(--warn,#f0b429)}
+.sb-chip.zero{opacity:.45}
+/* 段头比 .cat-head 薄一档：它只做分隔，不承担点击，不该有 26px 的可点区域暗示 */
+.sb-seg{display:flex;align-items:center;gap:6px;padding:9px 12px 4px;font-size:10.5px;letter-spacing:.03em;color:var(--tdim);opacity:.72;user-select:none;-webkit-user-select:none}
+.sb-seg .sn{opacity:.8;font-variant-numeric:tabular-nums}
+.sb-seg .ln{flex:1;height:1px;background:var(--border)}
+/* 置顶按钮住进 .topic-actions：桌面端行 hover 浮出、移动端左滑露出。
+   🔴 不要放回 .t-time 行。那里被 .t-cost 的长文本（实测「121.1M tok / ¥141.9389」）
+      挤满，新增元素会被压成 0 宽 —— 已实测，不是推测。 */
+.topic-actions .act-pin{background:var(--surface3);color:var(--tdim)}
+.topic-actions .act-pin.on{background:rgba(var(--accent-rgb),.18);color:var(--accent);border-color:rgba(var(--accent-rgb),.55)}
+/* 桌面端的动作入口已改成右键菜单（2026-11-29）：行内不再有按钮，标题也就不必再让位。
+   .topic-item .t-title.has-tag 的 52px 仍然保留 —— 那是给「待回答」角标留的，与按钮无关。 */
+.sb-expander{width:100%;display:flex;align-items:center;gap:7px;margin:10px 0 2px;padding:9px 11px;border:1px dashed var(--border);border-radius:9px;background:transparent;color:var(--tdim);font-size:11.5px;font-family:inherit;cursor:pointer;text-align:left;transition:background .14s,color .14s,border-color .14s}
+.sb-expander:hover{background:var(--hover);color:var(--text);border-color:var(--border2)}
+.sb-expander svg{width:13px;height:13px;flex:0 0 13px}
+.sb-expander .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb-expander .num{flex:0 0 auto;opacity:.8;font-variant-numeric:tabular-nums}
+.sb-back{width:100%;display:flex;align-items:center;gap:6px;margin:0 0 6px;padding:7px 10px;border:none;border-radius:8px;background:var(--surface3);color:var(--tdim);font-size:11.5px;font-family:inherit;cursor:pointer;transition:background .14s,color .14s}
+.sb-back:hover{background:var(--hover);color:var(--text)}
+.sb-back svg{width:12px;height:12px;flex:0 0 12px}
+.sb-empty{padding:26px 14px;text-align:center;font-size:11.5px;color:var(--tdim);opacity:.8;line-height:1.7}
+/* ⌘K 的提示塞进搜索框右侧：不新增一行，也不改 HTML 结构。
+   has-val 由现有 ssInit 维护，有输入时自动让位给清除按钮。 */
+#sidebarSearch .ss-kbd{flex:0 0 auto;font-family:inherit;font-size:9.5px;line-height:1;padding:3px 5px;border-radius:4px;background:var(--border2);color:var(--tdim);letter-spacing:.02em;pointer-events:none}
+#sidebarSearch.has-val .ss-kbd{display:none}
+/* ── ⌘K 命令面板 ──
+   z-index 10005：高于所有上下文菜单（10001/10002），保证面板不被盖住；
+   图片灯箱（10000）此时本就不该和它同时出现。 */
+#cmdOverlay{position:fixed;inset:0;z-index:10005;display:none;align-items:flex-start;justify-content:center;padding-top:11vh;background:rgba(0,0,0,.46)}
+#cmdOverlay.show{display:flex}
+.cmd-box{width:min(620px,92vw);max-height:64vh;display:flex;flex-direction:column;background:var(--surface2);border:1px solid var(--border2);border-radius:14px;box-shadow:0 24px 64px rgba(0,0,0,.55);overflow:hidden}
+.cmd-in{display:flex;align-items:center;gap:9px;padding:0 14px;height:48px;flex:0 0 auto;border-bottom:1px solid var(--border)}
+.cmd-in>svg{width:15px;height:15px;flex:0 0 15px;color:var(--tdim)}
+.cmd-in input{flex:1;min-width:0;background:transparent;border:none;outline:none;color:var(--text);font-size:14px;font-family:inherit;padding:0}
+.cmd-in input::placeholder{color:var(--tdim);opacity:.75}
+.cmd-in kbd{flex:0 0 auto;font-family:inherit;font-size:10px;padding:2px 6px;border-radius:5px;border:1px solid var(--border2);color:var(--tdim);line-height:1.5}
+.cmd-list{flex:1 1 auto;min-height:0;overflow-y:auto;padding:6px}
+.cmd-row{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:8px;cursor:pointer}
+.cmd-row.on{background:rgba(var(--accent-rgb),.14)}
+.cmd-row .ci{flex:0 0 auto;width:22px;height:22px;border-radius:6px;display:flex;align-items:center;justify-content:center;background:var(--surface3);color:var(--tdim);font-size:9.5px;font-weight:700}
+.cmd-row.on .ci{background:rgba(var(--accent-rgb),.2);color:var(--accent)}
+.cmd-row .cm{flex:1;min-width:0}
+.cmd-row .ct{font-size:12.5px;color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cmd-row .cs{font-size:10.5px;color:var(--tdim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;opacity:.85}
+.cmd-row .cn{flex:0 0 auto;font-size:10px;color:var(--tdim);opacity:.75;white-space:nowrap}
+.cmd-row mark{background:rgba(var(--accent-rgb),.22);color:var(--accent);border-radius:2px;padding:0 1px}
+.cmd-empty{padding:24px 12px;text-align:center;font-size:12px;color:var(--tdim);opacity:.85}
+.cmd-foot{flex:0 0 auto;display:flex;gap:16px;padding:8px 14px;border-top:1px solid var(--border);font-size:10.5px;color:var(--tdim);opacity:.75}
+.cmd-foot b{color:var(--text);font-weight:600;opacity:.9}
+html[data-theme="white"] #cmdOverlay{background:rgba(15,23,42,.30)}
+html[data-theme="white"] .cmd-box{box-shadow:0 24px 64px rgba(15,23,42,.18)}
 /* Main panel */
 #mainPanel{flex:1;display:flex;flex-direction:column;min-width:0;height:100%;overflow:hidden;position:relative;z-index:10;background:var(--surface);transition:transform .25s cubic-bezier(.4,0,.2,1)}
 header{background:var(--surface);border-bottom:1px solid var(--border);padding:0 16px;display:flex;align-items:center;gap:10px;flex-shrink:0;min-height:var(--panel-head-h)}
@@ -306,6 +411,9 @@ html[data-theme="white"] .row.ai .av{color:rgba(16,24,40,.5)}
    会让整行在进位那一刻横向抖一下。窄屏允许换行：宁可两行，也不撑出 .row 的 max-width。 */
 .proc-meta{display:flex;flex-wrap:wrap;column-gap:10px;row-gap:2px}
 .proc-meta>.msg-stat{margin-left:0}
+/* 「— tok/s」是占位不是数值（此刻没有新输出，见 procStatsInner）：压暗一档，
+   免得它跟旁边两个真数字一个分量。走 opacity ⇒ 暗/白主题都不用另写覆盖。 */
+.proc-meta>.msg-stat-idle{opacity:.5}
 /* ══ 气泡底部动作条（2026-10-23 二次改造）═════════════════════════════
    参考用户给的截图：纯图标圆按钮（用户 2026-10-23 指定圆形底色）、无文字、无分隔线、常驻可见。
    上一版带文字标签（朗读/引用/复制），窄屏会把气泡撑宽、视觉噪音大，用户判为"丑"。
@@ -424,6 +532,7 @@ html[data-theme="white"] #msgToast{background:rgba(34,38,45,.94)}
    都是"专为亮青/浅绿底"配的墨绿；而本规则用 !important 把底色换成了近乎透明的红 ⇒
    深色主题下墨绿压暗红 = 正文几乎看不见（2026-10-07 实拍发现，正是"重新发送"按钮所在的那个气泡）。 */
 .err-note{color:var(--danger)}
+.sending-note{color:var(--muted,#8a8f98);opacity:.9;margin-right:8px;white-space:nowrap}
 /* 失败事件卡（args.kind='error'）：默认只占一行，点开看排障详情。
    它是"运行事件"不是"AI 的发言"，所以不给气泡、不占半屏，也不该在历史里长留成一段结论。 */
 .err-row{align-items:flex-start}
@@ -995,6 +1104,76 @@ main::-webkit-scrollbar-thumb:hover{background:var(--tdim)}
 .rc-time{font-size:10px;color:var(--tdim);margin-top:2px}
 .rc-restore{background:rgba(var(--accent-rgb),.1);color:var(--accent);border:1px solid rgba(var(--accent-rgb),.25);border-radius:var(--radius-sm);padding:5px 13px;font-size:11px;font-weight:600;cursor:pointer;transition:all .15s;flex-shrink:0}
 .rc-restore:hover{background:rgba(var(--accent-rgb),.2)}
+/* ══════ 设置 → 空间清理（2026-11-13）══════
+   侧栏只有 292px：所有行都做成「标题在上、说明在下」的两行结构，
+   右侧只留一个数字 + 箭头。按钮统一 .dk-btn，不另造一套配色。 */
+.dk-wrap{padding:12px 14px 18px}
+.dk-hero{padding:14px;border-radius:12px;background:linear-gradient(135deg,rgba(var(--accent-rgb),.11),rgba(var(--accent-rgb),.025));border:1px solid rgba(var(--accent-rgb),.16);margin-bottom:12px;overflow:hidden}
+.dk-hero-label{font-size:10.5px;color:var(--tdim);letter-spacing:.05em;text-transform:uppercase}
+.dk-hero-num{font-size:27px;font-weight:800;letter-spacing:-.02em;line-height:1.15;margin-top:3px;color:var(--text);font-variant-numeric:tabular-nums}
+.dk-hero-sub{font-size:11px;color:var(--tdim);margin-top:4px}
+.dk-hero-row{display:flex;gap:10px;margin-top:11px;padding-top:10px;border-top:1px solid rgba(var(--accent-rgb),.14)}
+.dk-hero-cell{flex:1;min-width:0}
+.dk-hero-cell b{display:block;font-size:13px;color:var(--text);font-variant-numeric:tabular-nums}
+.dk-hero-cell span{display:block;font-size:9.5px;color:var(--tdim);margin-top:2px;line-height:1.35}
+.dk-prog{height:4px;border-radius:3px;background:rgba(128,128,128,.22);overflow:hidden;margin-top:11px}
+.dk-prog i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .25s}
+.dk-disk{font-size:10px;color:var(--tdim);margin-top:9px;padding-top:8px;border-top:1px dashed rgba(var(--accent-rgb),.16);font-variant-numeric:tabular-nums}
+.dk-disk.warn{color:var(--warn);font-weight:700}
+.dk-filter{display:flex;gap:7px;margin:0 0 8px}
+.dk-search{flex:1;min-width:0;background:var(--surface3);border:1px solid var(--border);border-radius:8px;padding:7px 9px;font-size:12px;color:var(--text);outline:none}
+.dk-search:focus{border-color:rgba(var(--accent-rgb),.45)}
+.dk-chip{flex-shrink:0;padding:7px 10px;border-radius:8px;font-size:11px;cursor:pointer;border:1px solid var(--border);background:transparent;color:var(--tdim);white-space:nowrap;transition:all .13s}
+.dk-chip.on{background:rgba(var(--warn-rgb),.14);color:var(--warn);border-color:rgba(var(--warn-rgb),.3)}
+.dk-list{border-radius:10px;overflow:hidden;border:1px solid var(--border)}
+.dk-task{display:flex;align-items:center;gap:8px;padding:10px 11px;border-bottom:1px solid var(--border);cursor:pointer;transition:background .1s}
+.dk-task:last-child{border-bottom:none}
+.dk-task:hover{background:rgba(var(--accent-rgb),.05)}
+.dk-task-main{flex:1;min-width:0}
+.dk-task-t{font-size:12.5px;color:var(--text);display:flex;align-items:center;gap:5px;overflow:hidden}
+.dk-task-t>span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dk-task-m{font-size:10px;color:var(--tdim);margin-top:3px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dk-task-right{display:flex;align-items:center;gap:3px;flex-shrink:0}
+.dk-task-sz{font-size:11.5px;font-weight:700;color:var(--text);font-variant-numeric:tabular-nums}
+.dk-task-right .arrow{color:var(--tdim);font-size:14px;opacity:.55;margin-left:3px}
+.dk-tag{font-size:8.5px;padding:1px 4px;border-radius:4px;background:rgba(var(--warn-rgb),.15);color:var(--warn);flex-shrink:0;line-height:1.5;white-space:nowrap}
+.dk-empty{padding:26px 14px;text-align:center;font-size:11.5px;color:var(--tdim)}
+.dk-more{padding:9px;text-align:center;font-size:11px;color:var(--tdim);cursor:pointer;border-top:1px solid var(--border)}
+.dk-more:hover{color:var(--text);background:rgba(var(--accent-rgb),.04)}
+.dk-file{display:flex;gap:8px;padding:8px 11px;border-bottom:1px solid var(--border);align-items:flex-start;cursor:pointer;transition:background .1s}
+.dk-file:last-child{border-bottom:none}
+.dk-file:hover{background:rgba(var(--accent-rgb),.06)}
+.dk-file:hover .dk-file-n{color:var(--accent)}
+/* 从空间清缺点文件进来时，把文件栏抬到侧栏（20）之上 */
+#fileBrowser.dk-fb-top{z-index:30}
+.dk-file-main{flex:1;min-width:0}
+.dk-file-n{font-size:11.5px;color:var(--text);word-break:break-all;line-height:1.35}
+.dk-file-p{font-size:9.5px;color:var(--tdim);margin-top:2px;word-break:break-all;line-height:1.3}
+.dk-file-s{font-size:11px;font-weight:600;color:var(--text);flex-shrink:0;font-variant-numeric:tabular-nums;margin-top:1px}
+.dk-cb{width:15px;height:15px;margin:1px 0 0;flex-shrink:0;accent-color:var(--accent);cursor:pointer}
+.dk-filehead{display:flex;align-items:center;justify-content:space-between;padding:7px 2px;font-size:10px;color:var(--tdim)}
+.dk-checkall{display:flex;align-items:center;gap:5px;cursor:pointer}
+.dk-checkall input{accent-color:var(--accent);cursor:pointer}
+.dk-bar{position:sticky;bottom:0;display:flex;align-items:center;gap:8px;padding:9px 12px;background:var(--surface);border-top:1px solid var(--border);margin:0 -14px -18px;z-index:3;box-shadow:0 -6px 16px rgba(0,0,0,.18)}
+.dk-selinfo{flex:1;min-width:0;font-size:10.5px;color:var(--tdim);font-variant-numeric:tabular-nums}
+.dk-btn{padding:8px 13px;border-radius:8px;font-size:12px;font-weight:600;cursor:pointer;border:1px solid var(--border2);background:var(--surface3);color:var(--text);white-space:nowrap;transition:background .13s,border-color .13s}
+.dk-btn:hover{background:rgba(var(--accent-rgb),.08)}
+.dk-btn:disabled{opacity:.38;cursor:not-allowed}
+.dk-btn.danger{color:var(--danger);border-color:rgba(var(--danger-rgb),.32);background:rgba(var(--danger-rgb),.09)}
+.dk-btn.danger:hover:not(:disabled){background:rgba(var(--danger-rgb),.18)}
+.dk-btn.wide{display:block;width:100%;text-align:center;margin-bottom:12px}
+.dk-danger-zone{margin-top:14px;padding:12px;border:1px dashed rgba(var(--danger-rgb),.28);border-radius:10px}
+.dk-danger-zone h5{font-size:10.5px;font-weight:700;color:var(--danger);margin:0 0 5px;letter-spacing:.03em}
+.dk-danger-zone p{font-size:10px;color:var(--tdim);margin:0 0 9px;line-height:1.45}
+.dk-sec-t{font-size:10px;font-weight:700;color:var(--tdim);letter-spacing:.06em;text-transform:uppercase;margin:16px 0 7px}
+.dk-cache{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border)}
+.dk-cache:last-child{border-bottom:none}
+.dk-cache-main{flex:1;min-width:0}
+.dk-cache-n{font-size:11.5px;color:var(--text)}
+.dk-cache-d{font-size:9.5px;color:var(--tdim);margin-top:2px;line-height:1.35}
+.dk-cache-s{font-size:10.5px;color:var(--tdim);flex-shrink:0;font-variant-numeric:tabular-nums}
+.dk-note{font-size:10px;color:var(--tdim);line-height:1.5;margin:10px 0 0;padding:9px 10px;background:rgba(var(--warn-rgb),.06);border-left:2px solid rgba(var(--warn-rgb),.3);border-radius:0 6px 6px 0}
+
 /* 设置 → 消息反馈（2026-10-23）：三个分类 tab + 列表，样式对齐回收站 */
 .mfb-tabs{display:flex;gap:6px;padding:2px 0 10px;border-bottom:1px solid var(--border);margin-bottom:2px}
 .mfb-tab{flex:1;padding:7px 6px;font-size:12px;font-family:inherit;color:var(--tdim);background:transparent;border:1px solid transparent;border-radius:9px;cursor:pointer;transition:color .15s,background .15s,border-color .15s;-webkit-tap-highlight-color:transparent}
@@ -1035,15 +1214,26 @@ main::-webkit-scrollbar-thumb:hover{background:var(--tdim)}
 .cfg-input.mono{font-family:monospace}
 .cfg-input{margin-bottom:12px}
 .cfg-input.sm{margin-bottom:0}
-/* 桌面端（≥769px）：任务条目的重命名/删除按钮（悬停显示，当前任务常显） */
+/* 桌面端（≥769px）：任务条目的置顶/分类/重命名/删除 —— 右键弹菜单（2026-11-29）。
+   最早是行内按钮 hover 浮出：鼠标只是扫过列表，四个图标就在费用列上闪一下；真想按「删除」
+   还得先精瞄那 24px，手一滑就点到旁边。现在统一成右键菜单，位置在鼠标处，
+   和标签栏（wsTabMenu）/ 文件树（fbCtxMenu）是同一套语言。
+   🔴 移动端不参与这一段：行内按钮组仍是左滑露出（.topic-swipe-open，见 touch 手势），一行不动。 */
 @media(min-width:769px){
-  .topic-actions{left:auto;right:6px;top:50%;bottom:auto;width:auto;transform:translateY(-50%);gap:4px;opacity:0;pointer-events:none;transition:opacity .15s;z-index:2}
-  .topic-actions button{flex:none;width:24px;height:24px;padding:0;border-radius:6px;font-size:11px;display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,.12)}
-  .topic-swipe:hover .topic-actions{opacity:1;pointer-events:auto}
-  .topic-swipe-open .topic-actions{transform:translateY(-50%)}
-  .topic-swipe:hover .t-cost{opacity:0}
-  .topic-actions .act-cat{border-color:var(--border2);color:var(--text)}
+  .topic-actions{display:none}
+  /* 淡底只标"正在操作哪一行"：.topic-item 的基础背景是 transparent!important，压它也要 !important */
+  .topic-swipe.ctx-open .topic-item{background:rgba(var(--accent-rgb),.07)!important}
 }
+/* ── 任务行右键菜单 ───────────────────────────────────────────────
+   挂 body、position:fixed：侧栏与 #topicList 都带 overflow，菜单若挂在行内会被直接裁掉
+   （同 .topic-actions 在移动端要缩进 180px 里才看得见是一个道理）。 */
+.topic-ctx-menu{position:fixed;z-index:10001;min-width:178px;padding:5px;border:1px solid var(--border2);border-radius:10px;background:var(--surface2);box-shadow:0 10px 30px rgba(0,0,0,.34);font-size:12.5px;line-height:1.25;user-select:none;-webkit-user-select:none}
+.topic-ctx-menu .tm-i{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:7px;color:var(--text);cursor:pointer}
+.topic-ctx-menu .tm-i svg{width:14px;height:14px;flex:0 0 14px;opacity:.82}
+.topic-ctx-menu .tm-i:hover{background:var(--hover)}
+.topic-ctx-menu .tm-i.danger{color:var(--danger,#ff6a5f)}
+.topic-ctx-menu .tm-i.danger svg{opacity:.92}
+.topic-ctx-menu .tm-sep{height:1px;margin:4px 6px;background:var(--border)}
 
 /* 设置面板导航方向动画（跟手手势的收尾） */
 #settingsBody.nav-fwd{animation:spNavFwd .22s ease}
@@ -1145,9 +1335,13 @@ body.fb-over #fileBrowser{z-index:12;box-shadow:-18px 0 44px rgba(0,0,0,.55)}
 #wsTabAdd:hover{background:var(--hover);border-color:rgba(var(--accent-rgb),.5)}
 #wsTabs{display:flex;align-items:center;gap:2px;flex:1 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;margin-right:4px}
 #wsTabs::-webkit-scrollbar{display:none}
-.ws-tab{display:flex;align-items:center;gap:5px;height:26px;padding:0 8px;font-size:12px;color:var(--tdim);border-radius:7px;cursor:pointer;white-space:nowrap;max-width:170px;flex-shrink:0;position:relative;user-select:none}
+.ws-tab{display:flex;align-items:center;gap:5px;height:26px;padding:0 8px;font-size:12px;color:var(--tdim);border-radius:7px;cursor:pointer;white-space:nowrap;max-width:170px;flex-shrink:0;position:relative;user-select:none;transition:background-color .14s ease,color .14s ease,box-shadow .14s ease,border-radius .14s ease}
 .ws-tab:hover{background:var(--hover);color:var(--text)}
-.ws-tab.on{background:var(--surface3);color:var(--text);box-shadow:inset 0 -2px 0 var(--accent)}
+/* 选中态 = 胶囊描边（2026-11-29 定稿，选的是 A）。
+   原来是 box-shadow:inset 0 -2px 0 var(--accent) 画的下划线：元素 border-radius:7px
+   会把内阴影两端按圆角裁掉 ⇒ 看着是一条两头翘的"弯"绿线。改成透明底 + 一圈 1px 内描边
+   + 全圆角，绿色只落在字和边框上。🔴 不要再退回 inset 下划线，想画直线得用伪元素。 */
+.ws-tab.on{background:transparent;color:var(--accent);border-radius:999px;box-shadow:inset 0 0 0 1px rgba(var(--accent-rgb),.55)}
 .ws-tab-ic{font-size:12px;flex-shrink:0;display:flex;align-items:center}
 .ws-tab-tx{overflow:hidden;text-overflow:ellipsis;max-width:110px}
 .ws-tab-x{flex-shrink:0;font-size:11px;opacity:.45;border-radius:4px;padding:0 3px;line-height:1.4}
@@ -1899,13 +2093,34 @@ html[data-theme="white"] .proc-body .w-tool-body{border-left-color:rgba(198,138,
    会"啪"地跳一下；固定值才能被上面那条 height transition 平滑拉开。
    🔴 必须 :not(.proc-asking)：提问卡在场时高度归 .proc-asking 管（auto），
    否则这条（特异性更高）会把卡片压扁裁掉。 */
+/* ── 折叠档空态（2026-12-03 用户：「还是歪的垂直没有居中」）─────────────────
+   上面这套（以及下面 108px 那条）只写在 .open 上：**折叠档**不进任何一条 ——
+   等首字时最常见的偏偏就是折叠档，正文退回固定 48px 贴顶，占位行落在框的上半部分。
+   折叠档同样只剩一行占位，表头此刻本来就是空的（_hasModelOutput 为假 ⇒ 图形不上场，
+   也没有思维链步可显示），留着它只会把正文往下挤。
+   做法：表头收起、正文撑满剩余高度再居中 ⇒ 文字中心落在框中心。
+   🔴 盒高必须写死 88px（设计档位就是它）：收起表头后内容只剩 21px，
+      不写高度盒子会缩成 35px，"居中"变成"整框变小"。
+   🔴 表头收起对展开档也成立（同一条规则不含 .open）：那边 108px 扣掉内边距后
+      正文 96px，同样居中；不这么写就又变成"两种档位两套语义"。 */
+.row.proc-live .proc-box.proc-empty:not(.proc-asking) .proc-head-line{display:none}
+.row.proc-live .proc-box.proc-empty:not(.proc-asking) .proc-body{
+  flex:1 1 auto;min-height:0;height:auto;max-height:none;overflow:hidden;margin-top:0;
+  display:flex;flex-direction:column;justify-content:center}
+/* margin-top 也要归零：body 的 4px 上边距在 flex:1 里不是"外间距"而是先占掉 4px，
+   body 中心因此下移 2px —— 与上面 log 的 4px 合计就是用户看到的"还是歪的"。 */
+.row.proc-live .proc-box.proc-empty:not(.proc-asking):not(.open){height:88px;max-height:88px}
 .row.proc-live .proc-box.open.proc-empty:not(.proc-asking){height:108px;max-height:108px}
 .row.proc-live .proc-box.open.proc-empty:not(.proc-asking) .proc-body{flex:1 1 auto;min-height:0;height:auto;overflow:hidden;display:flex;flex-direction:column;justify-content:center}
 /* 占位行：三点呼吸 —— 让"没内容"读成"在等"，而不是"坏了"。
    min-width 是给盒子定宽用的：盒宽本来跟 head 行（状态图形 + 档位按钮）走，比较窄，
    三点 + 文案会把最后那个「…」顶出右边界（实测被裁）。这条把占位行撑到 200px，
-   盒子随之变宽，文案完整（手机上被 .proc-box 的 max-width:100% 兜住）。 */
-.w-live-wait{display:flex;align-items:center;gap:6px;min-width:200px}
+   盒子随之变宽，文案完整（手机上被 .proc-box 的 max-width:100% 兜住）。
+   🔴 2026-12-03：盒宽被父级撑到 ~336px（手机）时，这一行是块级 flex、宽度铺满父级，
+   只写 align-items（纵轴）不够，三个点 + 文案会贴在最左边 —— 用户反馈"看着难受"。
+   justify-content:center 让它相对整条占位行居中；纵向仍由 .proc-body 的
+   justify-content:center 负责，两件事各管一条轴。 */
+.w-live-wait{display:flex;align-items:center;justify-content:center;gap:6px;min-width:200px}
 .w-live-dots{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto}
 .w-live-dots i{width:3px;height:3px;border-radius:50%;background:currentColor;opacity:.4;animation:wlwPulse 1.2s ease-in-out infinite}
 /* ── 运行状态图形：绿点 / 三点（设置 → 界面，2026-10-29 第61/62轮）──────
@@ -1944,7 +2159,10 @@ body.run-spin #jumpOrb{opacity:1;transform:scale(1)}
 @media(prefers-reduced-motion:reduce){.w-live-dots i{animation:none;opacity:.6}}
 /* 空态里那个空占位容器别带外边距 —— 否则 justify-content:center 会被
    .w-live-log:not(:empty){margin-top:4px} 加 .w-think{margin:2px 0} 顶偏 8px */
-.row.proc-live .proc-box.open.proc-empty:not(.proc-asking) .proc-body .w-live-log{margin-top:0}
+/* 空态下 log 的 margin-top 必须归零：它作为 flex 子项参与居中，4px 上边距会把
+   占位行整体压到框中心下方 4px（2026-12-03 实测 dy=5px 的主因）。
+   🔴 不限定 .open —— 折叠档同样要居中，只写展开档等于只修一半。 */
+.row.proc-live .proc-box.proc-empty:not(.proc-asking) .proc-body .w-live-log{margin-top:0}
 .row.proc-live .proc-box.open.proc-empty:not(.proc-asking) .proc-body .w-think:empty{display:none}
 /* ⚠️ 必须排在 .open 之后（同特异性取后者）：提问态要压掉展开档的高度 ——
    实测旧写法在展开态把正文挤到 25px（几乎没有正文），卡片再高一点又同样被裁。 */
@@ -2181,7 +2399,8 @@ html[data-boot] .hdr-pill-r, html[data-boot] .hdr-pill-r *{visibility:hidden !im
   #webPip{border-radius:var(--radius-sm)}
   .wp-head{height:32px}
 }
-</style><script src="vendor/marked.min.js"></script><script src="vendor/purify.min.js"></script><script src="vendor/mermaid.min.js"></script><script src="vendor/dagre.min.js"></script><script src="vendor/x6.js"></script></head>
+</style><script src="vendor/marked.min.js"></script><script src="vendor/purify.min.js"></script><script src="vendor/mermaid.min.js"></script><script src="vendor/dagre.min.js"></script><script src="vendor/x6.js"></script>
+</head>
 <body data-page-node-id="2j3ydcDtZUTmZFe1ff9j7N">
 <div id="balanceBanner" data-page-node-id="9Esx1e7W6Dhrr4a2v8gMHp"><span class="bal-text" data-page-node-id="qjhHUCkZBlREFx6aZvETm9"></span><button class="bal-btn" onclick="showDonationModal()" data-page-node-id="RwHdGpDNjdSMOmqQECkSFJ">❤ 支持</button></div>
 <div id="app" data-page-node-id="oAO9WtrV36nCKgkZjqakZN">
@@ -2301,7 +2520,7 @@ html[data-boot] .hdr-pill-r, html[data-boot] .hdr-pill-r *{visibility:hidden !im
   </div>
 </main>
 <button id="btnJump" onclick="jumpBottom()" title="回到底部" data-page-node-id="suot2KpdKZwotcUDgWBAm3"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="9uaf8d8N7ip3FrrEm8kxOK"><path d="m6 9 6 6 6-6" data-page-node-id="IEHeiNEtrPJVDy8cCV3xWy"/></svg><span id="jumpOrb" aria-hidden="true"></span></button>
-<footer data-page-node-id="HCHcKJDyDuJ4GjQiJqU2kp"><div class="ft-meta" data-page-node-id="FtMetaRow"><span id="sText" style="display:none" data-page-node-id="5fvIIpnUaZxH1bKR4k7tvT"></span><span id="tokenDisplay" class="hp-skel" data-page-node-id="FOBO7vamDYScRoSQ1DlI8d">—</span></div><div id="attachPreview" style="display:none;flex-wrap:wrap;gap:6px;padding:6px 8px;background:var(--surface2);border-top:1px solid var(--border)" data-page-node-id="yhOv5DMFkpuyyAh58krcBG"></div><div class="input-row" data-page-node-id="SrZNQIQvUw3jq3L6WJVMwW"><input type="file" id="fileInput" multiple style="display:none" onchange="onFileSelect(this)" data-page-node-id="CqWIYwKndzTfTL9tgFzdBT"><button class="attach-btn" onclick="document.getElementById('fileInput').click()" title="添加附件" data-page-node-id="RJwZ0SRzpcwJt1ugersOTE"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="iuiDCKfmIlScUkrGpd0opv"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" data-page-node-id="bOzZUrTJtPrw3JGDMyiyep"/></svg></button><textarea id="msgInput" rows="1" placeholder="输入消息…" onkeydown="onKey(event)"></textarea><button class="send" id="btnSend" onclick="toggleSend()" title="发送" data-page-node-id="983AB8HRgBx90LPUBkVEHF"><svg class="ico-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="3y7v19Me6vEKpjfi6DT2M3"><path d="M12 19V5" data-page-node-id="K4uPQwgfuDxBYFCEELQ4HB"/><path d="m6 11 6-6 6 6" data-page-node-id="Wb9lgQ6gY5qCtazXxWs7Zx"/></svg><svg class="ico-stop" viewBox="0 0 24 24" data-page-node-id="OIoaAyHWyka0aqXAr7TBuw"><rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" data-page-node-id="DkbLuNJzVJeirdWFyNCB9E"/></svg></button></div></footer>
+<footer data-page-node-id="HCHcKJDyDuJ4GjQiJqU2kp"><div class="ft-meta" data-page-node-id="FtMetaRow"><span id="sText" style="display:none" data-page-node-id="5fvIIpnUaZxH1bKR4k7tvT"></span><span id="tokenDisplay" class="hp-skel" data-page-node-id="FOBO7vamDYScRoSQ1DlI8d">—</span></div><div id="attachPreview" style="display:none;flex-wrap:wrap;gap:6px;padding:6px 8px;background:var(--surface2);border-top:1px solid var(--border)" data-page-node-id="yhOv5DMFkpuyyAh58krcBG"></div><div class="input-row" data-page-node-id="SrZNQIQvUw3jq3L6WJVMwW"><input type="file" id="fileInput" multiple style="position:absolute;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none" onchange="onFileSelect(this)" oncancel="_attPickReset()" data-page-node-id="CqWIYwKndzTfTL9tgFzdBT"><button class="attach-btn" onclick="pickAttachFile()" title="添加附件" data-page-node-id="RJwZ0SRzpcwJt1ugersOTE"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="iuiDCKfmIlScUkrGpd0opv"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" data-page-node-id="bOzZUrTJtPrw3JGDMyiyep"/></svg></button><textarea id="msgInput" rows="1" placeholder="输入消息…" onkeydown="onKey(event)"></textarea><button class="send" id="btnSend" onclick="toggleSend()" title="发送" data-page-node-id="983AB8HRgBx90LPUBkVEHF"><svg class="ico-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="3y7v19Me6vEKpjfi6DT2M3"><path d="M12 19V5" data-page-node-id="K4uPQwgfuDxBYFCEELQ4HB"/><path d="m6 11 6-6 6 6" data-page-node-id="Wb9lgQ6gY5qCtazXxWs7Zx"/></svg><svg class="ico-stop" viewBox="0 0 24 24" data-page-node-id="OIoaAyHWyka0aqXAr7TBuw"><rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" data-page-node-id="DkbLuNJzVJeirdWFyNCB9E"/></svg></button></div></footer>
 </div>
 <div id="debugPanel" data-page-node-id="ldff4vcJfpKOl1QPmP4E0Z">
   <div class="debug-header" data-page-node-id="z1fBKBp45BrE15jkmZjBdS">
@@ -2566,7 +2785,7 @@ html[data-boot] .hdr-pill-r, html[data-boot] .hdr-pill-r *{visibility:hidden !im
     </div>
     <div id="fvBody" class="fv-body" data-page-node-id="Z8itySR4UA3ByWf9kudLV1"></div>
   </div>
-  <div class="fb-upload-bar" id="fbUploadBar" data-fb-scope="main" data-page-node-id="r9F1I0065OaTupZ0NxjtOH"><input type="file" id="fbUploadInput" multiple style="display:none" onchange="onFbUploadSelect(this)" data-page-node-id="iqEH2bAEqu6ITPt3QgzeXW"><button onclick="fbPickUpload(this)" title="上传到当前目录" aria-label="上传到当前目录" data-page-node-id="O0mFB6YHRqB3TPT1492Rtl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="WNv0ktLXXFidYQxpT0WEcj"><path d="M12 5v14M5 12h14"/></svg></button></div>
+  <div class="fb-upload-bar" id="fbUploadBar" data-fb-scope="main" data-page-node-id="r9F1I0065OaTupZ0NxjtOH"><input type="file" id="fbUploadInput" multiple style="position:absolute;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none" onchange="onFbUploadSelect(this)" oncancel="_fbPickReset()" data-page-node-id="iqEH2bAEqu6ITPt3QgzeXW"><button onclick="fbPickUpload(this)" title="上传到当前目录" aria-label="上传到当前目录" data-page-node-id="O0mFB6YHRqB3TPT1492Rtl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-page-node-id="WNv0ktLXXFidYQxpT0WEcj"><path d="M12 5v14M5 12h14"/></svg></button></div>
 </div>
 
 <div id="abWindow">
@@ -3030,8 +3249,15 @@ function _pendingFlush(tid){
     else { delete all[tid]; localStorage.removeItem(PENDING_KEY_PREFIX+tid); }
   }catch(e){}
 }
-// 记一条"没送出去"的消息（同一 cmid 只留一份）
-function markUndelivered(tid, text, cmid, reason){
+// ── 写前日志（2026-12-04）────────────────────────────────────────────
+// 旧的 markUndelivered 只在 fetch **抛错之后**才写。移动网络下 fetch 要等 TCP 超时
+// 才抛错（几十秒），用户在这个窗口里滑掉 APP / 系统回收 WebView，localStorage 里
+// 什么都没有 —— 他说"我明明发了"，界面上再也找不回来。
+// ⇒ 消息离开设备**之前**先落一份 state='sending'（未确认）；确认送达就按 cmid 删，
+//    失败则原地升级 state='fail'（带 reason）。关壳 / 断网 / 被杀都能凭它重建。
+// 🔴 只有两种 state：'sending'(未确认) / 'fail'(已确认失败)。缺省当 'fail'，老存档不用迁移。
+var _PENDING_MAX=10;      // 只留最近 10 条：长文本 × 无限累积会顶爆 5MB 配额
+function _pendingPut(tid, text, cmid, state, reason){
   try{
     if(!tid||!cmid) return;
     // 纯附件消息没有正文：重发路径（resendMsg→doSend）本来就发不出去，
@@ -3039,12 +3265,26 @@ function markUndelivered(tid, text, cmid, reason){
     if(!String(text||'').trim()) return;
     var all=_pendingAll();
     var list=all[tid]||(all[tid]=[]);
-    for(var i=0;i<list.length;i++){ if(list[i].cmid===cmid){ list[i].reason=reason||list[i].reason; return; } }
-    list.push({text:String(text||'').slice(0,4000),ts:Date.now()/1000,cmid:cmid,reason:reason||''});
-    while(list.length>10) list.shift();    // 只留最近 10 条：长文本 × 无限累积会顶爆 5MB 配额
+    for(var i=0;i<list.length;i++){
+      if(list[i].cmid===cmid){
+        // 只许往"更坏"的方向走：sending→fail 是升级；绝不能把已 fail 的降回 sending
+        // （否则一个迟到的写前调用会把红字和重发按钮一起抹掉）。
+        var prev=list[i].state||'fail';
+        if(state==='fail'||prev!=='fail') list[i].state=state;
+        if(reason) list[i].reason=reason;
+        _pendingFlush(tid);
+        return;
+      }
+    }
+    list.push({text:String(text||'').slice(0,4000),ts:Date.now()/1000,cmid:cmid,state:state,reason:reason||''});
+    while(list.length>_PENDING_MAX) list.shift();
     _pendingFlush(tid);
   }catch(e){}
 }
+// 写前日志：这条消息还没离开设备，先落盘（关壳/被杀也能找回）
+function markSending(tid, text, cmid){ _pendingPut(tid, text, cmid, 'sending', ''); }
+// 确认没送到（或确认没得到回复）：升级成 fail，并带上给用户看的原因
+function markUndelivered(tid, text, cmid, reason){ _pendingPut(tid, text, cmid, 'fail', reason); }
 // 送出去了：按 cmid 或按文本清。
 // ⚠️ 重发会生成**新** cmid（那才是"用户真的又发了一次"），所以同文本也必须能清，
 //    否则老的未送达气泡会一直挂着、怎么发都不消失。
@@ -3076,18 +3316,34 @@ function applyPending(tid){
     if(!tid||!currentTopic||currentTopic.id!==tid) return false;
     var list=pendingList(tid);
     if(!list.length) return false;
-    var keep=[], added=false;
+    var keep=[], added=false, changed=false;
     for(var i=0;i<list.length;i++){
       var it=list[i]||{};
-      var onScreen=false, delivered=false;
+      var sending=(it.state==='sending');
+      // 本会话里这条还在飞（doSend 没走完）⇒ 不许标红：那是"还在等"，不是"没送到"。
+      // 🔴 判据必须放内存：消息字段会被 saveCache 一起序列化，关壳重进后仍然为真
+      //    ⇒ 永远不标红，兜底等于没有。
+      var inflight=!!(window._inflightCmid&&it.cmid&&window._inflightCmid[it.cmid]);
+      var note=sending?'这条消息没有确认送达（可能是断网，或发送时退出了 App）'
+                      :(it.reason||'这条消息没有得到回复');
+      var onScreen=false, delivered=false, hit=null;
       for(var j=0;j<messages.length;j++){
         var m=messages[j];
-        if(m&&m.role==='you'&&it.cmid&&m.cmid===it.cmid){ onScreen=true; if(m.id) delivered=true; break; }
+        if(m&&m.role==='you'&&it.cmid&&m.cmid===it.cmid){ onScreen=true; hit=m; if(m.id) delivered=true; break; }
       }
       if(delivered) continue;                      // 服务端已有这条 → 存档作废
-      if(!onScreen){                               // 界面上被冲掉了 → 重建（红字 + 重新发送按钮）
+      if(onScreen){
+        // 🔴 2026-12-04 补齐：屏幕上这条多半是"发出去那一刻 saveCache 存下的乐观气泡"，
+        // 关壳重进后被原样读回来 —— 无 id、无 error，看着和发成功的气泡一模一样。
+        // 旧实现只 keep 不动 ⇒「消息丢了」变成「像是发成功了但其实没有」，比丢更坏。
+        if(!inflight&&(!hit.undelivered||!hit.error)){
+          hit.error=true; hit.error_msg=note; hit.undelivered=true;
+          if(sending) hit.err_conn=true;
+          changed=true;
+        }
+      } else {                                     // 界面上被冲掉了 → 重建（红字 + 重新发送按钮）
         messages.push({role:'you',text:it.text||'',ts:it.ts||(Date.now()/1000),
-                       error:true,error_msg:it.reason||'这条消息没有得到回复',
+                       error:true,error_msg:note,err_conn:sending,
                        cmid:it.cmid||'',undelivered:true,_seen:true});
         added=true;
       }
@@ -3095,8 +3351,20 @@ function applyPending(tid){
     }
     if(keep.length!==list.length){ _pendingAll()[tid]=keep; _pendingFlush(tid); }
     if(added) messages.sort(function(a,b){ return (a.ts||0)-(b.ts||0); });
-    return added;
+    return added||changed;
   }catch(e){ return false; }
+}
+
+// 撤掉「未确认送达」灰标。只撤自己这一类（根因12：常驻标记必须有撤回判据），
+// 且只认 cmid —— 别按"最新的 you 消息"猜，并发/插话下会撤错人。
+function _clearUnconfirmed(cmid){
+  try{
+    if(!cmid) return;
+    for(var i=messages.length-1;i>=0;i--){
+      var m=messages[i];
+      if(m&&m.role==='you'&&m.cmid===cmid&&m.unconfirmed){ m.unconfirmed=false; break; }
+    }
+  }catch(e){}
 }
 // ── 打开/切任务时的落点（2026-10-19）──────────────────────────────────────
 // 为什么单独搞一套：切换任务时 chatBox 里还挂着**上一个任务**的 DOM，render 若照常
@@ -3205,6 +3473,7 @@ function initDom(){
   sidebarTokens=document.getElementById('sidebarTokens');
   if(typeof marked!=='undefined') marked.setOptions({breaks:true,gfm:true});
   ssInit();
+  _sbInit();          // 侧栏工作台：chips 挂载 + pin 读取 + ⌘K 提示
 }
 
 // 余额拆成「标签 + 数值」两个 span：精简显示下只隐藏 #balLbl，数值原地留下。
@@ -3678,15 +3947,76 @@ function fmtTokens(n){
   if(n>=1000) return (n/1000).toFixed(1)+'k tok';
   return n+' tok';
 }
-// ── 思考泡（进行中的实时过程泡）底部统计：耗时 · 消耗 · token 速度 ──────────
-// 口径与消息底部 meta **完全一致**，只多一项速度。速度取「输出 token ÷ 已耗时」——
-// 它回答的是"模型吐字有多快"，不是"账面 token 涨得多快"：输入 token 每一轮都要把
-// 整个上下文重算一遍，用 in+out 算会得到几百 tok/s 的假高峰（292.8k ÷ 8m22s ≈ 583）。
-// 🔴 三个数全走服务端真账（/api/working 的 elapsed / tokens_in / tokens_out），前端不估算：
-//    估出来的值跟最终回复底下那行对不上，用户第一眼就会问"为什么两个数不一样"。
+// ── 思考泡（进行中的实时过程泡）底部统计：耗时 · 消耗 · 实时速度 ──────────
+// 耗时 / 消耗走服务端真账（/api/working 的 elapsed / tokens_in / tokens_out），与消息底部
+// meta **完全一致**——这两个数不能前端估算，否则跟最终回复底下那行对不上。
+// 速度**不是**真账：它是最近 3 秒字符流的实时折算（口径见下面 _tpsFeed）。
+// 曾经用「输出 token ÷ 已耗时」＝全程平均，用户 2026-11-30 判为「不准，要实时速度」：
+// 平均的分母含着工具执行、等首字、网络往返，分子又只在每轮 LLM 调用结束才跳一次，
+// 结果就是一个既不随吐字跳动、也答不了"此刻有多快"的摊薄数（截图里 2m22s / 272 tok/s）。
 function fmtTps(tps){
   if(!(tps>0)) return '';
   return (tps>=10 ? Math.round(tps) : Math.round(tps*10)/10) + ' tok/s';
+}
+// ── 实时输出速度（tok/s）────────────────────────────────────────────────
+// 信号源 = 产出字符数（thinking + resp + intermediate，即 syncLiveProcBody 在长的那几段）。
+//   · 字符是唯一逐 500ms 变化的量：模型吐一个字它就涨一个，窗口增量 ÷ 窗口时长 = 流速。
+//   · tokens_out 不能用：服务端在每轮 LLM 调用 done 时才结算一次（server.py 的
+//     _set_working_usage），500ms 采样看到的是台阶 —— 做出来是"一顿一顿的锯齿"。
+// 字符 → token 的比例由真账**自动校准**：tokens_out 每跳一次，就用「这段累计字符」
+//   除出真实比例（中文 ≈0.8~1.0、英文 ≈0.25 字符/token），指数平滑吸收。
+//   写死常数（比如 orb 那个 1.6）会让数字长期偏一半 —— 它只用于转速映射，不能拿来说数。
+// 状态挂在**泡对象**上（w._tps）而不是全局：pollTopicTail 与 sendPoll 可能同时在喂
+//   两个泡，全局一份会把两边的字符串成负增量，速度和真账就都废了。
+var _TPS_WIN=3.0;        // 滑动窗口（秒）：短了数字抖，长了又变成"近几秒平均"
+var _TPS_GAP=1.5;        // 超过这么久没有新字符 ⇒ 判"此刻没在输出"（见 _tpsLive 的 0）
+var _TPS_RATIO0=0.75;    // 校准前的初值（中文内容为主）
+function _tpsState(w){
+  var s=w._tps;
+  if(!s){
+    s={smp:[],acc:0,prevN:-1,lastOut:0,tokPrev:-1,accAtTok:0,ratio:_TPS_RATIO0};
+    // 非枚举：saveCache 直接 JSON.stringify(messages)，这窗口没必要落盘 ——
+    // 存了再读回来，时间戳是上一段会话的 performance.now，一进来就被判成"断流"。
+    try{ Object.defineProperty(w,'_tps',{value:s,writable:true,configurable:true,enumerable:false}); }
+    catch(e){ w._tps=s; }
+  }
+  return s;
+}
+// 每来一次 /api/working 喂一次：n=可见产出字符总数，tokOut=服务端累计输出 token
+// nowSec 只给探针用（可传假时钟，把 500ms 采样压成确定序列）；生产调用不传。
+function _tpsFeed(w, n, tokOut, nowSec){
+  var s=_tpsState(w), now=(nowSec!=null?nowSec:performance.now()/1000);
+  // 只认正增量：换轮时服务端把 thinking/resp 清零，n 会掉下去，那一段不是"倒吐"
+  if(s.prevN>=0 && n>s.prevN){ s.acc+=n-s.prevN; s.lastOut=now; }
+  s.prevN=n;
+  s.smp.push({t:now,n:s.acc});
+  while(s.smp.length>2 && now-s.smp[0].t>_TPS_WIN) s.smp.shift();
+  if(tokOut>0 && tokOut!==s.tokPrev){
+    // 🔴 accAtTok 只能跟着**结算点**走。曾经写成"每次 feed 都刷新"，于是
+    //    tokOut 跳变那一拍刚把基线挪到当前字符数 ⇒ dc 恒为 0，校准永远不生效
+    //    （2026-11-30 探针实测：ratio 一直锁在初值 0.75）。
+    if(s.tokPrev>=0 && tokOut>s.tokPrev){
+      var dc=s.acc-s.accAtTok, dtok=tokOut-s.tokPrev;
+      // 样本太小时比例全是噪声（一段 30 字的工具调用能算出 4.0），攒够 240 字才学
+      if(dc>=240 && dtok>0){
+        var r=dtok/dc;
+        // 越界说明这段字符里混进了非模型文本（工具输出/截断），扔掉不学
+        if(r>=0.12 && r<=1.6) s.ratio+=(r-s.ratio)*Math.min(0.5, dc/2000);
+      }
+    }
+    s.tokPrev=tokOut; s.accAtTok=s.acc;
+  }
+}
+// 当前实时速度（tok/s）。返回 0 = 「这一项不给数」（还没攒够窗口 / 已断流），
+// 不是"速度为零"——UI 里 0 显示成「—」，让"在跑工具"和"卡死"能区分开。
+function _tpsLive(w, nowSec){
+  var s=w&&w._tps;
+  if(!s||s.smp.length<2) return 0;
+  var now=(nowSec!=null?nowSec:performance.now()/1000);
+  if(now-s.lastOut>_TPS_GAP) return 0;
+  var s0=s.smp[0], dt=now-s0.t;
+  if(!(dt>=0.8)) return 0;          // 窗口刚开：分母太小，除出来是天文数字
+  return (s.acc-s0.n)/dt*s.ratio;
 }
 // 只出 <span>（updateProcDom 每 500ms 用它刷新），外层 .proc-meta 由 procStatsHTML 包
 function procStatsInner(m){
@@ -3703,8 +4033,14 @@ function procStatsInner(m){
   // 晚一拍就是发完消息后先没有、一秒后凭空多一行，底部内容整体下跳 19px。
   if(_ela>=0.5) h+='<span class="msg-stat" title="本次任务已耗时">耗时 '+fmtElapsed(_ela)+'</span>';
   if(_tot>0) h+='<span class="msg-stat" title="本次任务已消耗（输入+输出，含工具定义）">消耗 '+fmtTokens(_tot)+'</span>';
-  // 1 秒内的速度没有意义（除出来是几百 tok/s 的噪声），等跑起来再说
-  if(m.tokOut>0 && _ela>=2) h+='<span class="msg-stat" title="本轮平均输出速度（输出 token ÷ 已耗时）">'+fmtTps(m.tokOut/_ela)+'</span>';
+  // 速度项 = **此刻**的出字速度（近 3 秒窗口，见 _tpsLive），不是"输出 token ÷ 已耗时"。
+  // 出现时机 = 这个泡第一次吐出新字符（lastOut>0）：等首字阶段铺一个 — 是噪音，
+  // 用户会当"卡住了"。断流时保留占位「—」而不是把整项撤掉：宽度一变，其它数字跟着横跳。
+  var _sp=_tpsLive(m);
+  if(m._tps && m._tps.lastOut>0){
+    if(_sp>0) h+='<span class="msg-stat" title="最近 3 秒的实时输出速度（字符流折算，按真账校准）">'+fmtTps(_sp)+'</span>';
+    else h+='<span class="msg-stat msg-stat-idle" title="此刻没有新输出（工具执行 / 等待模型）">— tok/s</span>';
+  }
   return h;
 }
 function procStatsHTML(m){
@@ -4721,27 +5057,79 @@ function _catSplitUncat(list){
   return [{label:'进行中',rows:run},{label:'今天',rows:today},{label:'更早',rows:older}];
 }
 
-function _catHeadNode(cat, n, isUncat){
+// 折叠态是三态而不是布尔：undefined = 从没动过（默认折叠）/ 0 = 展开 / 1 = 折叠。
+// 🔴 旧版默认是"展开"，596 条一次全铺开，滚动条比导航还长；改默认值必须保留
+//    0 和 1 的区分，否则用户手动展开过的分类会被下一次 renderTopics 折回去。
+function _catFolded(key){
+  var v=_catCollapsed[key];
+  return (v===undefined)?1:!!v;
+}
+// 卡片第二行显示"这个分类里最近的一条"，不是"没有描述"式的占位文案：
+// 名字相近的两个分类（「科技视频」/「科技视频·论文核实」）在 200px 里长得一样，
+// 只有内容能让人一眼分出来。
+function _catRecentTitle(rows){
+  if(!rows||!rows.length) return '还没有任务';
+  var t=rows[0];
+  for(var i=0;i<rows.length;i++){ if(!_sbNoise(rows[i])){ t=rows[i]; break; } }
+  return dispTitle(t);
+}
+function _catHeadNode(cat, n, isUncat, rows){
   var key=isUncat?'__uncat__':cat.id;
-  var folded=!!_catCollapsed[key];
+  var folded=_catFolded(key);
   var d=document.createElement('div');
   d.className='cat-head'+(isUncat?' is-uncat':'')+(folded?' is-folded':'');
   d.setAttribute('data-cat', key);
-  var cv='<svg class="ch-cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">'
-        +(folded?'<polyline points="9 6 15 12 9 18"/>':'<polyline points="6 9 12 15 18 9"/>')+'</svg>';
+  d.title=isUncat
+    ? '未归类的任务。把任务拖到上方任意分类卡片上即可归档'
+    : cat.name+' · 点开看任务，拖动卡片可调整顺序';
+  var cv='<svg class="ch-cv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
   var ic=isUncat
     ? '<svg class="ch-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13h4l1.5 2h5L16 13h4"/><path d="M5 5h14l1 7v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-5Z"/></svg>'
     : '<svg class="ch-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>';
-  d.innerHTML=cv+ic+'<span class="ch-nm">'+esc(cat.name)+'</span><span class="ch-n">'+n+'</span>'
+  d.innerHTML=cv+ic
+    +'<div class="ch-body"><div class="ch-r1"><span class="ch-nm">'+esc(cat.name)+'</span><span class="ch-n">'+n+'</span></div>'
+    +'<div class="ch-sub">'+esc(_catRecentTitle(rows))+'</div></div>'
     +(isUncat?'':'<button class="ch-more" type="button" title="分类操作" aria-label="分类操作">⋯</button>');
   d.onclick=function(ev){
     if(ev.target&&ev.target.closest&&ev.target.closest('.ch-more')) return;
-    _catCollapsed[key]=folded?0:1;
+    if(_sbDrag) return;             // 拖拽结束那一下也会派发 click，别顺手把卡片折了
+    _catCollapsed[key]=_catFolded(key)?0:1;
     _catSaveCollapsed(); renderTopics();
   };
   var more=d.querySelector('.ch-more');
   if(more) more.onclick=function(ev){ ev.stopPropagation(); catMenu(cat, n); };
+  // 未分类卡片不能拖：它不在 topicCategories 里，没有 sort 可写；
+  // 但它可以作为排序的落点被跳过（_sbBindCatDrop 里判 isUncat）。
+  if(!isUncat){
+    d.draggable=true;
+    d.addEventListener('dragstart',function(ev){
+      _sbDrag={kind:'cat', cid:cat.id};
+      d.classList.add('is-dragging');
+      try{ ev.dataTransfer.effectAllowed='move'; ev.dataTransfer.setData('text/plain',cat.id); }catch(_e){}
+    });
+    d.addEventListener('dragend',_sbDragClear);
+  }
+  _sbBindCatDrop(d, cat, isUncat);
   return d;
+}
+// 只看一个分类：从分类卡片的 ⋯ 菜单进。
+// 和「折叠展开」不是一回事 —— 折叠是留在总览里对比，这个是把别的分类整个收走。
+function _sbRenderOnlyCat(){
+  var cid=_sbCat, cat=null, rows=[], i;
+  for(i=0;i<topicCategories.length;i++) if(topicCategories[i].id===cid){ cat=topicCategories[i]; break; }
+  if(!cat){ _sbCat=''; renderTopics(); return; }
+  for(i=0;i<topics.length;i++) if(_catOf(topics[i])===cid) rows.push(topics[i]);
+  var _keepTop=topicList.scrollTop;
+  topicList.innerHTML='';
+  var b=_sbBackNode();
+  b.querySelector('span').textContent='全部分类';
+  b.onclick=function(){ _sbCat=''; renderTopics(); };
+  topicList.appendChild(b);
+  topicList.appendChild(_sbSegNode(cat.name, rows.length));
+  if(!rows.length) topicList.appendChild(_sbEmptyNode('这个分类里还没有任务。把任务拖到它的卡片上即可归档。'));
+  for(i=0;i<rows.length;i++) topicList.appendChild(_topicRowNode(rows[i]));
+  topicSwipeOpen=null;
+  topicList.scrollTop=_keepTop;
 }
 function _catSegNode(label){
   var d=document.createElement('div');
@@ -4754,6 +5142,146 @@ function _catAddRow(){
   d.className='cat-add';
   d.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>新建分类</span>';
   d.onclick=function(){ createCategoryFlow(); };
+  return d;
+}
+
+// ══ 拖拽（D 方案 · 2026-11-11）══════════════════════════════════
+// 走原生 HTML5 DnD。移动端浏览器根本不派发 drag 事件，所以手机上仍然走
+// 任务行的「分类」按钮（moveTopicCategory）—— 那个入口不能删，它是触屏唯一路径。
+var _SB_DRAG_CLS=['is-dragging','drop-before','drop-after','drop-into'];
+
+function _sbDragClear(){
+  var els=document.querySelectorAll('.cat-head,.topic-swipe');
+  for(var i=0;i<els.length;i++){
+    for(var c=0;c<_SB_DRAG_CLS.length;c++) els[i].classList.remove(_SB_DRAG_CLS[c]);
+  }
+  _sbDrag=null;
+}
+function _sbBindCatDrop(d, cat, isUncat){
+  d.addEventListener('dragover', function(ev){
+    if(!_sbDrag) return;
+    if(_sbDrag.kind==='cat'){
+      // 未分类不在 topicCategories 里，没有 sort 可写 ⇒ 不能当排序锚点
+      if(isUncat || _sbDrag.cid===cat.id) return;
+      ev.preventDefault();
+      try{ ev.dataTransfer.dropEffect='move'; }catch(_e){}
+      var r=d.getBoundingClientRect();
+      var after=(ev.clientY>r.top+r.height/2);
+      d.classList.toggle('drop-after', after);
+      d.classList.toggle('drop-before', !after);
+      d.classList.remove('drop-into');
+    }else{
+      ev.preventDefault();
+      try{ ev.dataTransfer.dropEffect='move'; }catch(_e){}
+      d.classList.add('drop-into');
+      d.classList.remove('drop-before','drop-after');
+    }
+  });
+  d.addEventListener('dragleave', function(ev){
+    if(ev.relatedTarget&&d.contains(ev.relatedTarget)) return;
+    d.classList.remove('drop-before','drop-after','drop-into');
+  });
+  d.addEventListener('drop', function(ev){
+    if(!_sbDrag) return;
+    ev.preventDefault(); ev.stopPropagation();
+    var drag=_sbDrag, after=d.classList.contains('drop-after');
+    _sbDragClear();
+    if(drag.kind==='cat') _sbReorderCat(drag.cid, isUncat?'':cat.id, after);
+    else _sbMoveTopicTo(drag.tid, cat.id||'');
+  });
+}
+
+// 排序：先改内存再渲染，最后才写库。反过来的话网络一慢，卡片会先弹回原位再跳过去。
+function _sbReorderCat(srcId, dstId, after){
+  if(!srcId||!dstId||srcId===dstId) return;
+  var arr=topicCategories.slice(), si=-1, i;
+  for(i=0;i<arr.length;i++) if(arr[i].id===srcId){ si=i; break; }
+  if(si<0) return;
+  var moved=arr.splice(si,1)[0];
+  var di=-1;
+  for(i=0;i<arr.length;i++) if(arr[i].id===dstId){ di=i; break; }
+  if(di<0){ return; }
+  arr.splice(after?di+1:di, 0, moved);
+  topicCategories=arr;
+  renderTopics();
+  _sbSaveCatOrder();
+}
+async function _sbSaveCatOrder(){
+  var ids=[], i;
+  for(i=0;i<topicCategories.length;i++) ids.push(topicCategories[i].id);
+  var seq=++_sbCatSortSeq;
+  try{
+    var r=await fetch('/api/categories',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'sort', ids:ids})});
+    var d=await r.json().catch(function(){ return null; });
+    if(seq!==_sbCatSortSeq) return;       // 又拖了一次：这个回包已过期，别拿它覆盖新顺序
+    if(!r.ok){
+      // 服务端进程还是老代码时走这里（unknown action）。只说一次：
+      // 每拖一下就弹一次 alert 会让人以为功能坏了。
+      if(!_sbCatSortWarned){
+        _sbCatSortWarned=1;
+        try{ toast('分类顺序暂未写进库：服务端还没支持排序，重启大眼后生效'); }catch(_e){}
+      }
+      return;
+    }
+    if(d&&d.categories&&d.categories.length){ topicCategories=d.categories; renderTopics(); }
+  }catch(e){
+    if(seq!==_sbCatSortSeq) return;
+    if(!_sbCatSortWarned){
+      _sbCatSortWarned=1;
+      try{ toast('分类顺序没写进库：'+(e&&e.message||e)); }catch(_e){}
+    }
+  }
+}
+
+// 归档：乐观更新 + 失败回滚。拖一下要等一次 HTTP 才看到结果的话，
+// 用户会以为拖失败了，然后再拖一次。
+async function _sbMoveTopicTo(tid, cid){
+  cid=cid||'';
+  if(!tid) return;
+  var cur=null, i, t=null;
+  for(i=0;i<topics.length;i++) if(topics[i].id===tid){ t=topics[i]; cur=_catOf(t); break; }
+  if(cur===null||cur===cid) return;
+  t.cat_id=cid;
+  renderTopics();
+  try{
+    var r=await fetch('/api/topic/category',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({topic_id:tid, cat_id:cid})});
+    var d=await r.json().catch(function(){ return null; });
+    if(!r.ok) throw new Error((d&&d.error)||('HTTP '+r.status));
+    if(d&&d.categories) topicCategories=d.categories;
+    renderTopics();
+  }catch(e){
+    t.cat_id=cur;
+    renderTopics();
+    try{ toast('归档失败，已还原：'+(e&&e.message||e)); }catch(_e){}
+  }
+}
+
+// 待归类横幅：点一下把「未分类」展开并滚过去，关掉则记进 localStorage。
+function _sbUncatTip(n){
+  var d=document.createElement('div');
+  d.className='sb-uncat-tip';
+  d.innerHTML='<svg class="ut-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8.5v4"/><path d="M12 16h.01"/></svg>'
+    +'<div class="ut-b"><div class="ut-t">'+n+' 个任务还没归类</div>'
+    +'<div class="ut-d">把任务拖到上面的分类卡片上就能归档；点这里展开「未分类」。</div></div>'
+    +'<button class="ut-x" type="button" title="不再提示" aria-label="不再提示">✕</button>';
+  d.onclick=function(ev){
+    if(ev.target&&ev.target.closest&&ev.target.closest('.ut-x')){
+      ev.stopPropagation();
+      _sbUncatTipOff=true;
+      try{ localStorage.setItem('dayan_sb_uncat_tip','0'); }catch(_e){}
+      renderTopics();
+      return;
+    }
+    _catCollapsed['__uncat__']=0;
+    _catSaveCollapsed();
+    renderTopics();
+    setTimeout(function(){
+      var el=document.querySelector('#topicList .cat-head.is-uncat');
+      if(el&&el.scrollIntoView) el.scrollIntoView({block:'nearest'});
+    },0);
+  };
   return d;
 }
 
@@ -4777,8 +5305,9 @@ async function createCategoryFlow(){
 async function catMenu(cat){
   if(!cat||!cat.id) return;
   var act=await uiSelect({title:'分类：'+cat.name,label:'选择操作',okText:'继续',
-    options:[{value:'rename',label:'重命名'},{value:'delete',label:'删除分类'}]});
+    options:[{value:'only',label:'只看这个分类'},{value:'rename',label:'重命名'},{value:'delete',label:'删除分类'}]});
   if(!act) return;
+  if(act==='only'){ _sbAll=true; _sbChip=''; _sbCat=cat.id; renderTopics(); return; }
   if(act==='rename'){
     var nm=await uiPrompt({title:'重命名分类',label:'新的分类名称',value:cat.name,placeholder:'分类名称'});
     if(nm===null) return;
@@ -4829,9 +5358,22 @@ async function moveTopicCategory(tid){
   }catch(e){ alert('移动失败：'+e.message); }
 }
 
-function _topicRowNode(t){
+// opt.drag=true 时整行可拖 —— 只在分类总览里开。
+// 默认视图（置顶/最近）和筛选视图不传，那两处没有分类卡片可放，
+// 拖起来只有"拖了个寂寞"的落空感。
+function _topicRowNode(t, opt){
     var wrap=document.createElement('div');
     wrap.className='topic-swipe';
+    if(opt&&opt.drag&&t&&t.id){
+      wrap.draggable=true;
+      wrap.addEventListener('dragstart',function(ev){
+        wrap.classList.add('is-dragging');
+        try{ closeTopicSwipe(); }catch(_e){}
+        _sbDrag={kind:'topic', tid:t.id};
+        try{ ev.dataTransfer.effectAllowed='move'; ev.dataTransfer.setData('text/plain',t.id); }catch(_e){}
+      });
+      wrap.addEventListener('dragend',_sbDragClear);
+    }
     var content=document.createElement('div');
     content.className='topic-swipe-content';
     content.setAttribute('data-tid', t.id);
@@ -4839,6 +5381,8 @@ function _topicRowNode(t){
     item.className='topic-item' + (currentTopic&&currentTopic.id===t.id?' active':'');
     item.onclick = (function(topic){ return function(ev){
       if(topicSwipeOpen){ closeTopicSwipe(); ev.preventDefault(); return; }
+      // 右键菜单开着：点行内先收菜单，别顺手把任务切走 —— 右键的目标就是这一行
+      if(wrap.classList.contains('ctx-open')){ closeTopicCtx(); ev.preventDefault(); return; }
       switchTopic(topic.id);
     }; })(t);
     var costHtml=''; var tc=t.total_cost||0; var tt=t.total_tokens||0; var sp=t.spent_cny||0;
@@ -4864,29 +5408,402 @@ function _topicRowNode(t){
 
     var actions=document.createElement('div');
     actions.className='topic-actions';
-    actions.innerHTML='<button class="act-cat" data-tid="'+t.id+'" title="移动到分类"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span class="act-txt">分类</span></button><button class="act-rename" data-tid="'+t.id+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg><span class="act-txt">重命名</span></button><button class="act-delete" data-tid="'+t.id+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg><span class="act-txt">删除</span></button>';
+    // 置顶排在最前：它是「下次还要用它」，比分类/重命名/删除更常按
+    var _pinOn=_sbPinned(t.id);
+    actions.innerHTML='<button class="act-pin'+(_pinOn?' on':'')+'" data-tid="'+t.id+'" title="'+(_pinOn?'取消置顶':'置顶到顶部')+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.8V4h6v6.8l2.2 2.4a1 1 0 0 1-.75 1.8H7.55a1 1 0 0 1-.75-1.8Z"/></svg><span class="act-txt">'+(_pinOn?'已置顶':'置顶')+'</span></button><button class="act-cat" data-tid="'+t.id+'" title="移动到分类"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span class="act-txt">分类</span></button><button class="act-rename" data-tid="'+t.id+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg><span class="act-txt">重命名</span></button><button class="act-delete" data-tid="'+t.id+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg><span class="act-txt">删除</span></button>';
     (function(topic){
+      actions.querySelector('.act-pin').onclick=function(ev){ ev.stopPropagation(); _sbTogglePin(topic.id); };
       actions.querySelector('.act-cat').onclick=function(ev){ ev.stopPropagation(); moveTopicCategory(topic.id); };
       actions.querySelector('.act-rename').onclick=function(ev){ ev.stopPropagation(); renameTopicItem(topic.id, topic.title); };
       actions.querySelector('.act-delete').onclick=function(ev){ ev.stopPropagation(); deleteTopicItem(topic.id); };
     })(t);
+    actions.addEventListener('click', closeTopicCtx);
 
     wrap.appendChild(content);
     wrap.appendChild(actions);
     return wrap;
 }
 
+// ══ 侧栏工作台（E 方案 · 2026-11-11）════════════════════════════════
+// 痛点量化：596 个任务挤在 292px 的栏里，量级差 75 倍；65% 没有分类，
+// 说明「再认」这条主路径本来就断了 —— 靠人手打标的分组撑不起日常导航。
+// 所以默认视图只留「置顶 + 最近 5 条」，分类整体降级到「全部任务」里。
+//
+// 🔴 pin 只写 localStorage：topics 表没有 pinned 列，加列要改 db.py 再重启服务，
+//    而 pin 是纯本机偏好、没有跨端同步需求。换设备重新置顶一次即可，不值得为它动库。
+var _sbPins=[], _sbChip='', _sbAll=false, _sbChipEls=null;
+// D 方案（2026-11-11）：分类卡片化 + 拖拽。
+//   _sbCat         非空 = 只看这个分类（从分类卡片的 ⋯ 菜单进，返回条退回总览）
+//   _sbDrag        当前拖的是什么 —— {kind:'cat',cid} 或 {kind:'topic',tid}
+//   _sbCatSortSeq  排序请求的序号，用来丢掉过期响应（连拖两下时乱序回包会把顺序改回去）
+//   _sbUncatTipOff 「待归类」横幅被手动关掉了
+var _sbCat='', _sbDrag=null, _sbCatSortSeq=0, _sbCatSortWarned=0;
+var _sbUncatTipOff=(function(){ try{ return localStorage.getItem('dayan_sb_uncat_tip')==='0'; }catch(e){ return false; } })();
+var _SB_RECENT=5;
+// 「空任务 xxxxxxxx」= newTopic 之后没发消息就离开留下的壳：只有 id，没有内容。
+// 默认视图必须跳过 —— 库里 38 条这种壳足以把 5 条真正在用的任务挤出屏幕。
+var _SB_NOISE_RE=/^空任务\s*[0-9a-f]{6,}\s*$/i;
+
+function _sbLoadPins(){
+  try{
+    var a=JSON.parse(localStorage.getItem('dayan_sb_pin')||'[]');
+    _sbPins=Array.isArray(a)?a.filter(function(x){ return typeof x==='string'&&x; }).slice(0,30):[];
+  }catch(e){ _sbPins=[]; }
+}
+function _sbSavePins(){ try{ localStorage.setItem('dayan_sb_pin', JSON.stringify(_sbPins)); }catch(e){} }
+function _sbPinned(tid){ return !!tid&&_sbPins.indexOf(tid)>=0; }
+function _sbTogglePin(tid){
+  if(!tid) return;
+  var i=_sbPins.indexOf(tid);
+  if(i>=0) _sbPins.splice(i,1); else _sbPins.unshift(tid);
+  if(_sbPins.length>30) _sbPins.length=30;
+  _sbSavePins();
+  renderTopics();
+}
+function _sbNoise(t){
+  var s=((t&&t.title)||'').trim();
+  return !s||_SB_NOISE_RE.test(s);
+}
+function _sbCounts(){
+  var wait=0, run=0, today=0, i, t;
+  for(i=0;i<topics.length;i++){
+    t=topics[i];
+    if(t.action_needed) wait++;
+    if(_catIsRunning(t)) run++;
+    if(_catIsToday(t.updated_at||t.created_at)) today++;
+  }
+  return {wait:wait, run:run, today:today, all:topics.length};
+}
+
+// ── 状态 chip ─────────────────────────────────────────────────
+// 只更新数字与选中态，不重建节点：8 秒轮询会反复调到这里，
+// innerHTML 重建会让 chip 每秒闪一次。
+function _sbMountChips(){
+  var host=document.getElementById('sbChips');
+  if(!host) return;
+  host.innerHTML='';
+  _sbChipEls={};
+  var defs=[
+    {k:'wait',  t:'待回答', warn:true},
+    {k:'run',   t:'进行中'},
+    {k:'today', t:'今天'},
+    {k:'all',   t:'全部', all:true}
+  ];
+  for(var i=0;i<defs.length;i++){
+    (function(d){
+      var b=document.createElement('button');
+      b.type='button';
+      b.className='sb-chip'+(d.warn?' warn':'');
+      b.setAttribute('data-chip', d.k);
+      b.innerHTML='<span>'+d.t+'</span><b>0</b>';
+      b.onclick=function(){
+        if(d.all){ _sbAll=true; _sbChip=''; _sbCat=''; }
+        else { _sbAll=false; _sbChip=(_sbChip===d.k?'':d.k); _sbCat=''; }
+        renderTopics();
+      };
+      host.appendChild(b);
+      _sbChipEls[d.k]={el:b, num:b.querySelector('b')};
+    })(defs[i]);
+  }
+}
+function _sbSyncChips(){
+  if(!_sbChipEls) return;
+  var c=_sbCounts();
+  var map={wait:c.wait, run:c.run, today:c.today, all:c.all};
+  for(var k in map){
+    if(!_sbChipEls[k]) continue;
+    var o=_sbChipEls[k], s=String(map[k]);
+    if(o.num.textContent!==s) o.num.textContent=s;
+    var on=(k==='all')?_sbAll:(!_sbAll&&_sbChip===k);
+    if(o.el.classList.contains('on')!==on) o.el.classList.toggle('on', on);
+    var zero=(map[k]===0&&k!=='all');
+    if(o.el.classList.contains('zero')!==zero) o.el.classList.toggle('zero', zero);
+  }
+}
+
+// ── 列表节点 ───────────────────────────────────────────────────
+function _sbSegNode(label, n){
+  var d=document.createElement('div');
+  d.className='sb-seg';
+  d.innerHTML='<span>'+esc(label)+'</span>'+(n==null?'':'<span class="sn">'+n+'</span>')+'<span class="ln"></span>';
+  return d;
+}
+function _sbBackNode(){
+  var b=document.createElement('button');
+  b.type='button';
+  b.className='sb-back';
+  b.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg><span>返回置顶与最近</span>';
+  b.onclick=function(){ _sbAll=false; _sbCat=''; renderTopics(); };
+  return b;
+}
+function _sbEmptyNode(msg){
+  var d=document.createElement('div');
+  d.className='sb-empty';
+  d.textContent=msg;
+  return d;
+}
+
+// ── 默认视图：置顶 + 最近 ─────────────────────────────────────
+function _sbRenderHome(){
+  var i, t, pins=[], rest=[], shown={};
+  for(i=0;i<topics.length;i++) if(_sbPinned(topics[i].id)) pins.push(topics[i]);
+  pins.sort(function(a,b){ return (b.updated_at||0)-(a.updated_at||0); });
+  for(i=0;i<pins.length;i++) shown[pins[i].id]=1;
+  for(i=0;i<topics.length&&rest.length<_SB_RECENT;i++){
+    t=topics[i];
+    if(shown[t.id]||_sbNoise(t)) continue;
+    shown[t.id]=1; rest.push(t);
+  }
+  // 当前任务如果落在 5 条之外，必须单独补一条「当前」——
+  // 否则用户点开一个任务后，侧栏里根本看不到自己选的是哪一个。
+  var extra=(currentTopic&&!shown[currentTopic.id])?currentTopic:null;
+
+  topicList.innerHTML='';
+  if(!topics.length){ topicList.appendChild(_sbEmptyNode('还没有任务。点右上角 + 新建一个。')); return; }
+  if(pins.length){
+    topicList.appendChild(_sbSegNode('置顶', pins.length));
+    for(i=0;i<pins.length;i++) topicList.appendChild(_topicRowNode(pins[i]));
+  }
+  if(rest.length){
+    topicList.appendChild(_sbSegNode('最近', rest.length));
+    for(i=0;i<rest.length;i++) topicList.appendChild(_topicRowNode(rest[i]));
+  }
+  if(extra){
+    topicList.appendChild(_sbSegNode('当前', null));
+    topicList.appendChild(_topicRowNode(extra));
+  }
+  var ex=document.createElement('button');
+  ex.type='button';
+  ex.className='sb-expander';
+  ex.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>'
+    +'<span class="nm">全部任务 · 按分类浏览</span><span class="num">'+topics.length+' &#8250;</span>';
+  ex.onclick=function(){ _sbAll=true; _sbChip=''; _sbCat=''; renderTopics(); };
+  topicList.appendChild(ex);
+}
+
+// ── 状态过滤视图 ──────────────────────────────────────────────
+function _sbRenderChip(){
+  var key=_sbChip, lst=[], i, t;
+  for(i=0;i<topics.length;i++){
+    t=topics[i];
+    if(key==='wait'){ if(!t.action_needed) continue; }
+    else if(key==='run'){ if(!_catIsRunning(t)) continue; }
+    else if(key==='today'){ if(!_catIsToday(t.updated_at||t.created_at)) continue; }
+    lst.push(t);
+  }
+  var label={wait:'等你回答', run:'进行中', today:'今天'}[key]||'筛选';
+  topicList.innerHTML='';
+  topicList.appendChild(_sbBackNode());
+  topicList.appendChild(_sbSegNode(label, lst.length));
+  if(!lst.length){
+    topicList.appendChild(_sbEmptyNode(key==='wait'?'没有等你回答的任务':'这个范围里还没有任务'));
+    return;
+  }
+  for(i=0;i<lst.length;i++) topicList.appendChild(_topicRowNode(lst[i]));
+}
+
+// ── DOM 挂载 ───────────────────────────────────────────────────
+function _sbMarkSearch(){
+  var w=document.getElementById('sidebarSearch');
+  if(!w||w.querySelector('.ss-kbd')) return;
+  var k=document.createElement('kbd');
+  k.className='ss-kbd';
+  k.textContent='\u2318K';
+  w.appendChild(k);
+}
+function _sbInit(){
+  _sbLoadPins();
+  var tl=document.getElementById('topicList');
+  if(tl&&!document.getElementById('sbChips')){
+    var c=document.createElement('div');
+    c.id='sbChips';
+    tl.parentNode.insertBefore(c, tl);
+  }
+  _sbMountChips();
+  _sbSyncChips();
+  _sbMarkSearch();
+}
+
+// ══ ⌘K 命令面板 ══════════════════════════════════════════════════════
+// 不浏览，直接命中。空查询先给「置顶 + 最近」（本地数据，0 延迟），
+// 有查询才走服务端 /api/search —— 那条接口本来就能搜正文，只是入口太深。
+var _cmdOv=null, _cmdIn=null, _cmdList=null, _cmdSel=0, _cmdHits=[], _cmdSeq=0, _cmdTimer=null;
+
+function _cmdEnsure(){
+  if(_cmdOv) return;
+  var ov=document.createElement('div');
+  ov.id='cmdOverlay';
+  ov.innerHTML='<div class="cmd-box" role="dialog" aria-modal="true" aria-label="搜索任务">'
+    +'<div class="cmd-in">'
+    +'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>'
+    +'<input id="cmdInput" type="text" placeholder="搜任务标题、对话内容…" autocomplete="off" autocapitalize="off" spellcheck="false">'
+    +'<kbd>ESC</kbd></div>'
+    +'<div class="cmd-list" id="cmdList"></div>'
+    +'<div class="cmd-foot"><span><b>&#8593;&#8595;</b> 选择</span><span><b>&#8629;</b> 打开</span><span><b>\u2318K</b> / <b>Ctrl K</b> 开关</span></div>'
+    +'</div>';
+  document.body.appendChild(ov);
+  _cmdOv=ov;
+  _cmdIn=document.getElementById('cmdInput');
+  _cmdList=document.getElementById('cmdList');
+  // 用 mousedown 而不是 click：按下即选中，不用等抬起，手感更接近原生命令面板
+  ov.onmousedown=function(e){ if(e.target===ov) _cmdClose(); };
+  _cmdIn.oninput=function(){
+    var v=_cmdIn.value.trim();
+    if(_cmdTimer){ clearTimeout(_cmdTimer); _cmdTimer=null; }
+    if(!v){ _cmdLocal(); return; }
+    _cmdTimer=setTimeout(function(){ _cmdSearch(v); }, 220);
+  };
+  _cmdIn.onkeydown=function(e){
+    e.stopPropagation();
+    if(e.key==='ArrowDown'){ e.preventDefault(); _cmdMove(1); }
+    else if(e.key==='ArrowUp'){ e.preventDefault(); _cmdMove(-1); }
+    else if(e.key==='Enter'){ e.preventDefault(); _cmdPick(_cmdHits[_cmdSel]); }
+    else if(e.key==='Escape'){ e.preventDefault(); _cmdClose(); }
+  };
+}
+function _cmdLocal(){
+  var out=[], seen={}, i, j, t;
+  for(i=0;i<_sbPins.length;i++){
+    for(j=0;j<topics.length;j++){
+      if(topics[j].id===_sbPins[i]&&!seen[topics[j].id]){
+        seen[topics[j].id]=1;
+        out.push({id:topics[j].id, title:dispTitle(topics[j]), last:topics[j].last_message||'', ts:topics[j].updated_at||topics[j].created_at, tag:'置顶'});
+        break;
+      }
+    }
+  }
+  for(i=0;i<topics.length&&out.length<14;i++){
+    t=topics[i];
+    if(seen[t.id]||_sbNoise(t)) continue;
+    seen[t.id]=1;
+    out.push({id:t.id, title:dispTitle(t), last:t.last_message||'', ts:t.updated_at||t.created_at, tag:''});
+  }
+  _cmdHits=out; _cmdSel=0; _cmdPaint('');
+}
+async function _cmdSearch(q){
+  var seq=++_cmdSeq;
+  try{
+    var r=await fetch('/api/search?q='+encodeURIComponent(q)+'&limit=24');
+    var d=await r.json();
+    if(seq!==_cmdSeq||!_cmdOv||!_cmdOv.classList.contains('show')) return;
+    if(!r.ok||d.error) throw new Error(d.error||('HTTP '+r.status));
+    var hits=(d&&d.hits)||[];
+    // 服务端按相关度混排，标题命中不一定在最前（实测第一条是正文命中）。
+    // 按 ⌘K 多半是「我记得它叫什么」⇒ 把 title_match 稳定地提到前面。
+    // V8 的 sort 是稳定的，同组内保持服务端顺序。
+    hits=hits.slice().sort(function(a,b){ return (b.title_match?1:0)-(a.title_match?1:0); });
+    _cmdHits=hits.map(function(h){
+      var msg=(h.messages&&h.messages.length)?h.messages[0]:null;
+      return {id:h.id, title:dispTitle(h), last:(msg&&msg.snippet)||h.last_message||'',
+              ts:h.updated_at||h.created_at, tag:h.title_match?'标题':'正文', msgId:msg?msg.id:0, q:q};
+    });
+    _cmdSel=0;
+    if(!_cmdHits.length){ _cmdList.innerHTML='<div class="cmd-empty">没有命中「'+esc(q)+'」的任务</div>'; return; }
+    _cmdPaint(q);
+  }catch(err){
+    if(seq!==_cmdSeq) return;
+    _cmdList.innerHTML='<div class="cmd-empty">搜索失败：'+esc(err.message||'未知错误')+'</div>';
+  }
+}
+function _cmdPaint(q){
+  _cmdList.innerHTML='';
+  for(var i=0;i<_cmdHits.length;i++){
+    var h=_cmdHits[i];
+    var row=document.createElement('div');
+    row.className='cmd-row'+(i===_cmdSel?' on':'');
+    row.setAttribute('data-i', i);
+    var ttl=q?ssHighlight(h.title,q):esc(h.title);
+    var sub=q?ssHighlight(h.last,q):esc(h.last);
+    row.innerHTML='<span class="ci">'+(h.tag?esc(h.tag):'&#183;')+'</span>'
+      +'<span class="cm"><span class="ct">'+ttl+'</span><span class="cs">'+(sub||'（无内容）')+'</span></span>'
+      +'<span class="cn">'+(h.ts?esc(tsTopic(h.ts)):'')+'</span>';
+    (function(hit){ row.onmousedown=function(ev){ ev.preventDefault(); _cmdPick(hit); }; })(h);
+    _cmdList.appendChild(row);
+  }
+  var on=_cmdList.querySelector('.cmd-row.on');
+  if(on&&on.scrollIntoView) on.scrollIntoView({block:'nearest'});
+}
+function _cmdMove(d){
+  if(!_cmdHits.length) return;
+  _cmdSel=(_cmdSel+d+_cmdHits.length)%_cmdHits.length;
+  var rows=_cmdList.querySelectorAll('.cmd-row');
+  for(var i=0;i<rows.length;i++) rows[i].classList.toggle('on', i===_cmdSel);
+  var on=rows[_cmdSel];
+  if(on&&on.scrollIntoView) on.scrollIntoView({block:'nearest'});
+}
+function _cmdPick(h){
+  if(!h) return;
+  _cmdClose();
+  if(h.msgId){
+    // 有命中消息 ⇒ 复用 ssGoto 的「边翻页边找」逻辑，并把关键词交给它做闪现兜底
+    var oldq=_searchQ;
+    _searchQ=h.q||'';
+    try{ ssGoto(h.id, h.msgId).then(function(){ _searchQ=oldq; })['catch'](function(){ _searchQ=oldq; }); }
+    catch(e){ _searchQ=oldq; switchTopic(h.id); }
+  } else {
+    switchTopic(h.id);
+  }
+}
+function _cmdOpen(){
+  _cmdEnsure();
+  _cmdOv.classList.add('show');
+  _cmdIn.value='';
+  _cmdLocal();
+  setTimeout(function(){ try{ _cmdIn.focus(); }catch(e){} }, 10);
+}
+function _cmdClose(){
+  if(!_cmdOv) return;
+  _cmdOv.classList.remove('show');
+  if(_cmdTimer){ clearTimeout(_cmdTimer); _cmdTimer=null; }
+  _cmdSeq++;            // 作废在途搜索，避免关掉后又被写回列表
+  _cmdHits=[]; _cmdSel=0;
+  if(_cmdList) _cmdList.innerHTML='';
+}
+function _cmdToggle(){
+  if(_cmdOv&&_cmdOv.classList.contains('show')) _cmdClose(); else _cmdOpen();
+}
+// capture 阶段抢下 ⌘K：现有全局 keydown（视频快捷键等）也在 document 上，
+// 不抢在最前面就会被它们先吃掉。
+document.addEventListener('keydown', function(e){
+  var k=(e.key||'').toLowerCase();
+  if((e.metaKey||e.ctrlKey)&&!e.altKey&&k==='k'){
+    e.preventDefault(); e.stopPropagation();
+    _cmdToggle();
+    return;
+  }
+  if(e.key==='Escape'&&_cmdOv&&_cmdOv.classList.contains('show')){
+    e.preventDefault(); e.stopPropagation();
+    _cmdClose();
+  }
+}, true);
+
 function renderTopics(){
   if(_searchMode) return;   // 搜索态：列表由搜索结果接管
+  // ── 工作台视图（默认）与「全部任务」二选一 ──────────────────────
+  // 默认只画置顶 + 最近 5 条；分类整体降级到「全部任务」里，点一下才进。
+  // 两个分支各自保 scrollTop：8 秒轮询会重画整个列表，不保住就被拽回顶部。
+  if(!_sbAll&&_sbCat) _sbCat='';   // 「只看某分类」只在全部任务里成立
+  _sbSyncChips();
+  if(!_sbAll){
+    var _sbTop=topicList.scrollTop;
+    if(_sbChip) _sbRenderChip(); else _sbRenderHome();
+    topicSwipeOpen=null;
+    topicList.scrollTop=_sbTop;
+    return;
+  }
+  if(_sbCat){ _sbRenderOnlyCat(); return; }
   // 🔴 8 秒一次的轮询会重画整个列表，不抓住滚动位置的话每 8 秒被拽回顶部。
   //    innerHTML 清空后 scrollTop 会被浏览器钳成 0，所以必须在重建之后再写回去。
   var _keepTop=topicList.scrollTop;
   topicList.innerHTML='';
+  // 展开全部后必须有一条不用滚动的回程：落到 596 条里，
+  // 没有它就只能刷新页面才能回到默认视图。
+  topicList.appendChild(_sbBackNode());
   if(!topicCategories.length){
     // 一个分类都没有：列表保持原来的扁平静态。此时「新建分类」必须摆在最上面，
     // 摆到底部会被几十条任务压住，等于没有入口。
     if(_catApiOk) topicList.appendChild(_catAddRow());
-    for(var i=0;i<topics.length;i++) topicList.appendChild(_topicRowNode(topics[i]));
+    for(var i=0;i<topics.length;i++) topicList.appendChild(_topicRowNode(topics[i],{drag:true}));
     topicSwipeOpen=null;
     topicList.scrollTop=_keepTop;
     return;
@@ -4897,25 +5814,26 @@ function renderTopics(){
     if(cid){ (buckets[cid]||(buckets[cid]=[])).push(topics[j]); }
     else uncat.push(topics[j]);
   }
+  if(uncat.length&&!_sbUncatTipOff) topicList.appendChild(_sbUncatTip(uncat.length));
   for(j=0;j<topicCategories.length;j++){
     var cat=topicCategories[j], rows=buckets[cat.id]||[];
-    topicList.appendChild(_catHeadNode(cat, rows.length, false));
-    if(!_catCollapsed[cat.id]){
-      for(var k=0;k<rows.length;k++) topicList.appendChild(_topicRowNode(rows[k]));
+    topicList.appendChild(_catHeadNode(cat, rows.length, false, rows));
+    if(!_catFolded(cat.id)){
+      for(var k=0;k<rows.length;k++) topicList.appendChild(_topicRowNode(rows[k],{drag:true}));
     }
   }
   if(uncat.length){
-    topicList.appendChild(_catHeadNode({id:'',name:'未分类'}, uncat.length, true));
-    if(!_catCollapsed['__uncat__']){
+    topicList.appendChild(_catHeadNode({id:'',name:'未分类'}, uncat.length, true, uncat));
+    if(!_catFolded('__uncat__')){
       if(uncat.length>=_CAT_SEG_MIN){
         var segs=_catSplitUncat(uncat);
         for(var s=0;s<segs.length;s++){
           if(!segs[s].rows.length) continue;
           topicList.appendChild(_catSegNode(segs[s].label));
-          for(var q=0;q<segs[s].rows.length;q++) topicList.appendChild(_topicRowNode(segs[s].rows[q]));
+          for(var q=0;q<segs[s].rows.length;q++) topicList.appendChild(_topicRowNode(segs[s].rows[q],{drag:true}));
         }
       }else{
-        for(var u=0;u<uncat.length;u++) topicList.appendChild(_topicRowNode(uncat[u]));
+        for(var u=0;u<uncat.length;u++) topicList.appendChild(_topicRowNode(uncat[u],{drag:true}));
       }
     }
   }
@@ -4931,6 +5849,61 @@ function closeTopicSwipe(){
     if(c) c.style.transform='';
     topicSwipeOpen=null;
   }
+}
+// ── 任务行右键菜单（PC，2026-11-29）─────────────────────────────
+// 行内那排图标在 PC 上已经退场（.topic-actions{display:none}），这里给同样四个动作。
+// 🔴 菜单必须挂 body：侧栏/#topicList 带 overflow，挂行内会被裁。
+// 🔴 不缓存行节点：8 秒轮询会重建整张列表，缓存下来的引用会变成游离旧 DOM；
+//    菜单项只闭包 tid，动作全走 data 层，行被换掉照样能按。
+var TOPIC_CTX_ICO={
+  pin:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.8V4h6v6.8l2.2 2.4a1 1 0 0 1-.75 1.8H7.55a1 1 0 0 1-.75-1.8Z"/></svg>',
+  cat:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
+  rename:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>',
+  del:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>'
+};
+function closeTopicCtx(){
+  var m=document.getElementById('topicCtxMenu');
+  if(m) m.remove();
+  var on=document.querySelectorAll('.topic-swipe.ctx-open'), i;
+  for(i=0;i<on.length;i++) on[i].classList.remove('ctx-open');
+}
+function openTopicCtx(wrap, x, y){
+  closeTopicCtx();
+  if(!wrap||!wrap.querySelector) return;
+  var c=wrap.querySelector('.topic-swipe-content');
+  var tid=c?c.getAttribute('data-tid'):'';
+  var t=null, i;
+  for(i=0;i<topics.length;i++) if(topics[i].id===tid){ t=topics[i]; break; }
+  if(!t) return;
+  wrap.classList.add('ctx-open');
+  var pinOn=_sbPinned(tid);
+  var items=[
+    {ico:TOPIC_CTX_ICO.pin, label:(pinOn?'取消置顶':'置顶到顶部'), fn:function(){ _sbTogglePin(tid); }},
+    {ico:TOPIC_CTX_ICO.cat, label:'移动到分类', fn:function(){ moveTopicCategory(tid); }},
+    {ico:TOPIC_CTX_ICO.rename, label:'重命名', fn:function(){ renameTopicItem(tid, t.title); }},
+    {sep:true},
+    {ico:TOPIC_CTX_ICO.del, label:'删除任务', danger:true, fn:function(){ deleteTopicItem(tid); }}
+  ];
+  var m=document.createElement('div');
+  m.id='topicCtxMenu'; m.className='topic-ctx-menu';
+  items.forEach(function(it){
+    if(it.sep){ var s=document.createElement('div'); s.className='tm-sep'; m.appendChild(s); return; }
+    var d=document.createElement('div');
+    d.className='tm-i'+(it.danger?' danger':'');
+    d.innerHTML=it.ico+'<span></span>';
+    d.lastChild.textContent=it.label;
+    d.onclick=function(ev){ ev.stopPropagation(); closeTopicCtx(); it.fn(); };
+    m.appendChild(d);
+  });
+  document.body.appendChild(m);
+  // 定位：先按鼠标位置放，溢出视口就翻边；夹在 8px 安全距内
+  var r=m.getBoundingClientRect(), G=8;
+  if(x+r.width>window.innerWidth-G) x=window.innerWidth-G-r.width;
+  if(y+r.height>window.innerHeight-G) y=window.innerHeight-G-r.height;
+  m.style.left=Math.round(Math.max(G,x))+'px';
+  m.style.top=Math.round(Math.max(G,y))+'px';
+  // 在菜单上再右键 = 收起（菜单会盖住下面几行，用户想换一行操作时第一下常落在这里）
+  m.addEventListener('contextmenu',function(ev){ ev.preventDefault(); ev.stopPropagation(); closeTopicCtx(); });
 }
 async function deleteTopicItem(tid){
   var removed=topics.find(function(t){return t.id===tid;});
@@ -5254,23 +6227,95 @@ var _lastRenderSig='';
 // 上一次 render 的 DOM 属于哪个任务。切换任务后 render 里那段"视口锚 / 裸像素还原"
 // 必须整段作废 —— 锚是上一任务的行、像素是上一任务的高度，套到新任务上必然错位。
 var _renderedTopic='';
+// ── 过期报错：下面已经有 AI 正文 ⇒ 上面那条报错作废（2026-11-25）────────────
+// 用户原话：「只要下面有回复的，上面那个报错就要去掉」。
+// 报错是一张**快照**，只对"写下它那一刻还没人接"成立。实拍（2026-11-25 手机端）：
+// 「⚠ 网络连接异常：Failed to fetch」挂在气泡下面，正下方却是「42 步 · bash → grep」
+// 和整段回答 —— 上下两句话互相打脸。
+// 为什么不再加一个 clear 调用点：置 error=true 有 4 处、撤 error 有 6 处，
+// 实测漏掉的是「回复**后来**才到」这一整类：写红字时回复确实还没有（当时判对了），
+// 之后回答由尾部轮询 / 断线恢复补回来，那条链路上没有任何一句负责撤标记。
+// render 是唯一出口，判据放这儿一次收口：缓存恢复、增量合并换了对象、多端同步都覆盖。
+// 判据：它后面出现了 AI **正文**。工作泡 / 过程泡 / 工具行 / 失败卡都不算回复。
+// 不按「轮次归属」细分（不遇到下一条 you 就停）：用户看到的是"红字在上面、正文在下面"
+// 这个画面，画面成立一次就要消一次，跟那段正文答的是哪一句无关。
+// 与 clearConnError 的"只撤最后一条"不冲突：那条判的是"服务端还在跑"这种**弱证据**，
+// 撤错了等于抹掉真实失败；这里判的是"正文已经躺在下面"这种**硬证据**，撤错了也只是
+// 少一个重发按钮。
+function _repliedAfter(list, idx){
+  for(var j=idx+1;j<list.length;j++){
+    var x=list[j];
+    if(!x||x.type==='proc'||x.type==='tool') continue;
+    if(x.role!=='ai') continue;
+    if(x.working||x.log||x.kind==='error') continue;
+    if((x.text&&String(x.text).trim())||(x.attachments&&x.attachments.length)) return true;
+  }
+  return false;
+}
+// 失败事件卡之后是否已经"继续跑过"？—— 判据：**下面已经有新产出**（2026-11-25）
+// 为什么不能只靠标记：errDone 来自服务端 args.resolved，只有 resume 那一刻才写库；
+// 而增量同步用 after_ts 只拉"比本地最新更晚"的行 —— 这张卡比末尾早，args 永远不会被重读
+// ⇒ 库里 resolved=1，手机端红条和「继续 / 用备用源继续」还挂着（实拍：卡下面 41/42 步在跑、
+// 总耗时 57m57s）。_cardGone 是挂在消息对象上的临时标记，整份重取（结论视图 / 切任务）就没了。
+// 判据回到"下面有没有东西"：工具行 / 过程泡 / AI 正文都算；**另一张失败卡、空实时泡不算**
+// （实时泡只表示"正在跑"，归 _topicBusy() 管，见函数内注释）。
+function _continuedAfter(list, idx){
+  for(var j=idx+1;j<list.length;j++){
+    var x=list[j];
+    if(!x||x.kind==='error') continue;
+    // 实时泡（live，还没有 steps）只说明"这一轮正在跑"，不是"下面已经有产出"。
+    // 它归 _topicBusy() 管；混进来会让一张真断掉的卡凭空变成「已继续」
+    // （2026-11-29 实测：末尾插进一个空实时泡，526ms 内文案从"上次中断"翻成"已继续"）。
+    if(x.type==='proc'&&x.live) continue;
+    if(x.type==='proc'||x.type==='tool') return true;
+    if(x.role!=='ai') continue;
+    if(x.working) return true;
+    if((x.text&&String(x.text).trim())||(x.attachments&&x.attachments.length)) return true;
+  }
+  return false;
+}
+// 就地撤掉过期标记；返回是否改动 —— 改了要顺手落缓存，否则下次又从缓存里捞回来。
+function _sweepStaleErrors(){
+  var dirty=false;
+  for(var i=0;i<messages.length;i++){
+    var m=messages[i];
+    if(!m||m.role!=='you'||!m.error) continue;
+    // 🔴 undelivered 豁免（2026-12-04）：这条的红字不是"当时判错、后来补上了"，
+    // 而是有 localStorage 存档作证的**硬证据**（服务端根本没这条）。
+    // 豁免前会死循环：sweep 按"下面有正文"撤掉 → 下一次 applyPending 按存档又标回来
+    // → 每 3 秒闪一次。而且撤掉它的代价是删存档 ⇒ 消息真的找不回来，正是用户最怕的。
+    // 真送达时 applyPending 会按 cmid+id 删存档，这条也就不会再被重建。
+    if(m.undelivered) continue;
+    if(_repliedAfter(messages,i)){ m.error=false; m.error_msg=null; m.err_conn=false; dirty=true; }
+  }
+  return dirty;
+}
 function _renderSig(){
   // 带上 msgOffset：加载更早的历史时，工具密集的任务折叠后可见行可能一条都不多，
   // 但顶部提示行的"已加载 N 条"要跟着变，否则用户看不出加载在推进。
   // |P：思考泡底部统计的开关。它只改 proc-wrap 末尾多不多一行，一条消息都不增删 ——
   // 不进签名的话 toggleProcStatsVisible 里那句 render() 会被短路掉，
   // 表现就是"开关拨了、界面不动"（与 |R、|E 同一类坑）。
-  var s=(currentTopic?currentTopic.id:'~')+'|'+(_topicBusy()?1:0)+'|'+(allLoaded?1:0)+'|'+msgOffset+'|'+(userAvatar?userAvatar.length:0)+'|'+messages.length+'|P'+(procStatsPref?1:0)
+  // |K：本任务的运行态是否已由服务端确认。它只改失败卡的**画法**（红条 ↔ 灰字），一条消息
+  // 都不增删 —— 不进签名的话 render 会被短路，红条永远降不下来（与 |E、|R、|P 同一类坑）。
+  var s=(currentTopic?currentTopic.id:'~')+'|'+(_topicBusy()?1:0)+'|'+((_busyKnownTid===(currentTopic?currentTopic.id:''))?1:0)+'|'+(allLoaded?1:0)+'|'+msgOffset+'|'+(userAvatar?userAvatar.length:0)+'|'+messages.length+'|P'+(procStatsPref?1:0)
     // 断点状态（resume_ok → 「继续 / 用备用源继续」）。它只改错误卡的**画法**，一条消息都不增删
     // —— 不进签名的话，重取结论后内容一模一样 ⇒ render 被短路 ⇒ 按钮补不上（与上面 |E 同一类坑）。
     +'|R'+(_resumeOk?1:0);
   for(var i=0;i<messages.length;i++){
     var m=messages[i];
     s+='\n'+(m.type||m.role||'')+'|'+(m.ts||0)+'|'+((m.text&&m.text.length)||0)+'|'+(m.open?1:0)+'|'+(m.live?1:0)+'|'+(m.error?1:0)+'|'+((m.attachments&&m.attachments.length)||0)+'|'+((m.thinking&&m.thinking.length)||0);
+    // |U：「未确认送达」灰标。它只改 meta 行多不多一个 span，一条消息都不增删 ——
+    // 不进签名的话 doSend 里那个 12s 定时器打完标记再 render() 会被短路掉，
+    // 表现就是"状态栏都提示了、气泡上什么都没有"（与 |E、|R、|P 同一类坑，2026-12-04 探针实证）。
+    s+='|U'+(m.unconfirmed?1:0);
     // 失败卡的"已续跑"状态（服务端 args.resolved → errDone / 点了继续的本地乐观标志 _cardGone）：
     // 它只改这条消息的**画法**（红条 ↔ 一行灰字），文字一个字都不变 —— 不进签名的话，
     // errResume 里打完标志再 render() 会被上面的签名短路掉，红条原地不动（2026-10-24 探针实证）。
     s+='|E'+((m.errDone||m._cardGone)?1:0);
+    // 「下面已有产出」这条是由**后续消息**推出来的，本身不在上面任何一项里：
+    // 工具行被并进前面已有的过程泡时 messages.length 不变、签名可能原地不动 ⇒ 红条不降级。
+    if(m.kind==='error'&&!(m.errDone||m._cardGone)) s+='|C'+(_continuedAfter(messages,i)?1:0);
     if(m.type==='proc'){
       var st=m.steps||[];
       for(var j=0;j<st.length;j++) s+=','+st[j].kind+':'+(st[j].name||'')+':'+((st[j].text&&st[j].text.length)||0)+':'+((st[j].out&&st[j].out.length)||0);
@@ -5298,6 +6343,9 @@ function render(){
   // 不止那三个，只要漏掉任何一条，屏幕上就是"同一段过程挂了 3 个泡、步数还各不相同"。
   // render 是唯一出口，闸设在这儿才闭合；O(n) 与下面的签名计算同量级，没有额外开销。
   _collapseProcSegments(messages);
+  // 过期报错必须在**算签名之前**撤掉：签名里还带着 error:1 的话，渲染一进去就被下面的
+  // 短路 return 掉，红字原地不动（与 |E、|R 同一类坑）。撤的同时落缓存，别让它复活。
+  if(_sweepStaleErrors()) saveCache();
   // uid 是"DOM 与 messages 对账"的唯一钥匙：过程泡的 data-uid 由重建时 mid(m) 分配，
   // toggleProc/updateProcDom 又靠它反查 messages。而 loadMessages/loadNewMessages 会整体
   // 替换 messages（新对象还没 uid）——若此时内容签名恰好与上一批一致，下面的短路会直接
@@ -5365,7 +6413,9 @@ function render(){
       dp.setAttribute('data-uid', mid(m));
       dp.innerHTML='<div class="av">'+_avHTML('ai')+'</div><div class="proc-wrap"><div class="proc-box'+(m.open?' open':'')+(m.live?' proc-live':'')+'" onclick="toggleProc('+mid(m)+',event)"><div class="proc-head-line"><span class="proc-mark">'+procMarkHTML(m)+'</span><span class="proc-sum">'+procSummary(m)+'</span>'+(m.live?'<span class="proc-live-dot"></span>':'')+'</div><div class="proc-body">'+((m.open||m.live)?procBodyHTML(m):'')+'</div></div>'+procStatsHTML(m)+'</div>';
       // 首帧就定好空态：不然先按 352px 画出来再缩回 108px，肉眼看到的是闪一下
-      if(m.live&&m.open) _syncProcEmpty(dp.querySelector('.proc-box'), dp.querySelector('.proc-body'), m);
+      // 折叠档也要挂：空态的居中/压矮两条 CSS 都以 .proc-empty 为判据，只挂展开档会让
+      // 等首字（绝大多数时候是折叠档）退回"正文 48px 贴顶"。
+      if(m.live) _syncProcEmpty(dp.querySelector('.proc-box'), dp.querySelector('.proc-body'), m);
       // 摘要行首帧把内容指纹初始化 —— 否则第一次 updateProcDom 会以为"内容变了"重写一次，
       // 动画刚起就被重启（只发生一次，但正好是第一眼）。
       // （溢出裁断已交给 CSS 原生 ellipsis，不再有首帧测量；_fitThinkTail 已退役。）
@@ -5469,6 +6519,11 @@ function render(){
       if(m.role==='you'&&m.interject){
         metaHTML='<span class="interject-tag" title="AI 输出过程中插入的消息">插话</span>'+metaHTML;
       }
+      if(m.role==='you'&&m.unconfirmed&&!m.error){
+        // 「未确认送达」：12 秒没等到响应头就挂上（见 doSend 的无字节超时）。
+        // 只提示不算失败 —— 慢 ≠ 失败，成功了由 _clearUnconfirmed 撤掉。
+        metaHTML='<span class="sending-note">未确认送达</span>'+metaHTML;
+      }
       if(m.error&&m.role==='you'){
         // 未得到回复的用户消息：气泡正下方给原因 + 一个真正的「重新发送」按钮。
         // 按 uid 引用消息重发:encodeURIComponent 不转义单引号,旧写法消息带 ' 时 onclick 直接语法错误
@@ -5488,10 +6543,32 @@ function render(){
         // 已续跑（服务端在 resume 时打 args.resolved；或刚点完「继续」本地乐观打的 _cardGone）：
         // 这一轮的报错使命结束了 —— 只留一行灰字，不再挂红条、排障详情和续跑按钮。
         // 否则界面会同时呈现"⚠ 已停止"和"处理中…"，用户不知道该信哪个（2026-10-24 实拍）。
-        if(m.errDone||m._cardGone){
+        // 「已经继续跑过」的三条证据，任一成立就把红条收成一行灰字：
+        //   1) m.errDone —— 服务端 args.resolved（前提：这一行被重读过）
+        //   2) m._cardGone —— 本机点过「继续」的乐观标记（挂在对象上，整份重取会丢）
+        //   3) _continuedAfter(i) —— **这张卡下面已经有新产出**（2026-11-25 补，最硬的一条）
+        // 用户实拍：点完继续、卡下面 41/42 步已经在跑，「⚠ 本轮中断」和两个「继续」按钮还挂着。
+        // 因为 1) 走不到（增量同步不重读旧行）、2) 丢了（对象被整份重取替换）。3) 不依赖任何标记。
+        var _cont=(m.errDone||m._cardGone)?1:(_continuedAfter(messages,i)?2:0);
+        // 🔴 第三路：**这一轮还在跑 / 运行态还没被服务端确认** ⇒ 不许挂红条。
+        // 红条的语义是"这一轮停住了、等你点继续"，它与"任务进行中"是互斥的两句话，
+        // 不能同时出现在一屏上（2026-11-29 用户实拍：上面「⚠ 本轮中断」、底部「任务进行中」）。
+        // 实测复现（topic 47dfe25c）：切任务 +3206ms 画出红条，+3732ms 服务端播的 working
+        // 长出实时泡后才降级成灰字 —— 那 526ms 的红条就是用户说的"先弹报错，再继续跑"。
+        // 所以判据顺序必须反过来：**先问运行态**，在跑或未知一律不报，等它明确停了再报。
+        var _known=(_busyKnownTid===(currentTopic?currentTopic.id:''));
+        var _running=_known?_topicBusy():true;
+        // 🔴 但**断点快照比 working 硬**：resume_ctx 还在 = 这一轮确实断在半路且能接着跑。
+        // working 会僵（进程内 _current_working 里 status=executing 只有 finish_working() 才清，
+        // 异常退出的那一轮会永远停在 executing，还不按时间过期）—— 拿它压死红条的话，
+        // 真断了且有断点的任务会变成一行灰字，「继续」按钮一起消失，用户连下一步都没了。
+        if(_resumeOk) _running=false;
+        if(!_cont&&_running) _cont=3;
+        if(_cont){
           d.classList.add('err-row');
+          // 3 = 只知道"还没停/还没确认"，不能替用户写「已继续」—— 那是"确实续跑过"的结论。
           d.innerHTML='<div class="av">'+avContent+'</div>'
-            +'<div class="err-done"><i class="err-done-ico">↻</i>已续跑，上次中断：'+esc(_ehead)+'</div>';
+            +'<div class="err-done"><i class="err-done-ico">↻</i>'+(_cont===1?'已续跑，上次中断：':(_cont===2?'已继续，上次中断：':'上次中断：'))+esc(_ehead)+'</div>';
           _frag.appendChild(d); i++; continue;
         }
         d.classList.add('err-row');
@@ -5700,6 +6777,9 @@ async function switchTopic(tid){
   var _memC=loadMemCache(tid);
   if(_memC){ msgOffset=_memC.msgOffset; allLoaded=_memC.allLoaded; if(_memC.conclView!==undefined) _conclView=!!_memC.conclView; }
   else { msgOffset=0; allLoaded=false; var _lcV=loadCache(tid); if(_lcV&&_lcV.conclView!==undefined) _conclView=!!_lcV.conclView; }
+  // 运行态归零：上一个任务的 working 结论不能拿来判这个任务（红条/灰字就看它）。
+  // 清空后到第一批服务端数据回来之前，失败卡一律走中性一行灰字，不闪红条。
+  _busyKnownTid='';
   messages=[];  // clear immediately to prevent stale renders
   // Stop working poll for old topic
   if(workingPoll){ clearInterval(workingPoll); workingPoll=null; }
@@ -6229,12 +7309,13 @@ function _mapServerMsgs(msgs, stillWorking){
       }
     }
   }
-  // 清理陈旧的错误标记
+  // 清理陈旧的错误标记。判据统一走 _repliedAfter（渲染期那份），别两处各写一遍：
+  // 旧写法"后面只要有一条 ai 就算有人答"会把工作泡、过程泡、失败卡都当成回复，
+  // 于是"确实没答、只是又挂了一张失败卡"的红字被误撤（用户就再也找不到重发按钮）。
   for(var fi=0;fi<fresh.length;fi++){
     if(fresh[fi].role==='you'&&fresh[fi].error){
-      var answered=false;
-      for(var fj=fi+1;fj<fresh.length;fj++){ if(fresh[fj].role==='ai'){ answered=true; break; } }
-      if(answered||(stillWorking&&fi===fresh.length-1)){ fresh[fi].error=false; fresh[fi].error_msg=null; }
+      var answered=_repliedAfter(fresh,fi);
+      if(answered||(stillWorking&&fi===fresh.length-1)){ fresh[fi].error=false; fresh[fi].error_msg=null; fresh[fi].err_conn=false; }
     }
   }
   return fresh;
@@ -6675,7 +7756,10 @@ function applyWorkingData(w, wd){
   w.tokOut=Number(wd.tokens_out)||0;
   // 转速由 token 流速驱动（见 _orbOmegaTick）：这里回报一次「已经吐出来多少字符」，
   // 增量 ÷ 间隔 就是流速。三段都算 —— 想事的 thinking 也是 token。
-  _orbSampleFlow(w.thinking.length + w.resp.length + String(wd.intermediate || '').length);
+  // 底部那个「实时 tok/s」用同一个数（同一批字符必须只有一套口径），见 _tpsFeed。
+  var _flowN=w.thinking.length + w.resp.length + String(wd.intermediate || '').length;
+  _orbSampleFlow(_flowN);
+  _tpsFeed(w, _flowN, w.tokOut);
   // 大眼自己的思维链（task/thought_chain.py）最后一步，服务端在 /api/working 里附带；
   // 老服务端没有这个字段 → undefined，摘要行自然退回实时思考，不会报错。
   w.thought=wd.thought||null;
@@ -7232,9 +8316,11 @@ function _procSummary(m){
 // 单档全量后只在"思考与日志全空"时出现 —— thinking 恒空的模型由过程日志兜底，不再是永久空态。
 function procWaitHTML(m){
   // §108：文案**不带省略号**（用户：「这里等待输出的后面3个点去掉」）。
-  // 那三个点读起来像"话还没说完"，而"还在等"这件事已经由左边的 .w-live-dots 转圈表达；
+  // 那三个点读起来像"话还没说完"，而"还在等"这件事已经由 .w-live-dots 转圈表达；
   // 文字再补一个"…"就是同一语义画两遍（§17/21/29 的老毛病）。
-  return '<div class="w-live-wait"><span class="w-live-dots"><i></i><i></i><i></i></span><span>等待模型输出</span></div>';
+  // 🔴 2026-12-03 用户二次反馈「那三个点应该在后面」⇒ 三点排在文字**之后**（写在后面的才是"待续"）。
+  //    顺序只是 DOM 先后，样式不动：.w-live-wait 的 gap 与 justify-content:center 两边通用。
+  return '<div class="w-live-wait"><span>等待模型输出</span><span class="w-live-dots"><i></i><i></i><i></i></span></div>';
 }
 // 展开体此刻是不是"一个字都没有"：判据问 DOM，不看 m.thinking 之类的数据位。
 // 只有 DOM 知道用户眼前到底有没有内容；按数据位猜会得到
@@ -7906,6 +8992,31 @@ function _hydrateOpenProcs(){
     }
   }
 }
+// 过程泡的位置归一：必须排在**本轮结论之前**（服务端结论视图就是 you → 过程占位 → 答复）。
+// 为什么必须搬（2026-11-30 实测）：末尾的实时泡一经定格就变成"静态过程泡"，而 groupProcess
+// 判"这条 AI 正文是不是本轮结论"看的是**它下一条** —— 下一条是静态过程泡，整条答复就被降级
+// 成过程里的一句叙述，气泡从屏幕上消失（答复先正常显示，8 秒后一次同步就没了，重开才回来）。
+// 搬过来之后它又正好和本轮已有的过程泡相邻，_collapseProcSegments 才能把同一段过程并成一个
+// （它只归一**相邻**簇，隔着一条答复的两个泡它不管）。
+// 只在本轮内找结论：上一条 you 之前的一律不动，历史段各有各的占位，是合法的一对一。
+function _hoistProcBeforeAnswer(list, w){
+  if(!list||!w) return false;
+  var wi=-1;
+  for(var q=0;q<list.length;q++){ if(list[q]===w){ wi=q; break; } }
+  if(wi<0) return false;
+  var from=0;
+  for(var i=wi-1;i>=0;i--){ if(list[i]&&list[i].role==='you'){ from=i+1; break; } }
+  var ans=-1;
+  for(var j=wi-1;j>=from;j--){
+    var m=list[j];
+    if(!m||m.type||m.role!=='ai'||m.working||m.log||m.live||m.kind==='error') continue;
+    if(String(m.text||'').trim()){ ans=j; break; }
+  }
+  if(ans<0) return false;          // 本轮还没有正文 = 没东西可吞，位置不动
+  list.splice(wi,1);
+  list.splice(ans,0,w);
+  return true;
+}
 // 任务结束:实时泡就地定格为静态过程泡;没有任何过程内容则整个移除
 function finalizeLiveProc(w, steps){
   // 清理 scroll 监听
@@ -7915,7 +9026,14 @@ function finalizeLiveProc(w, steps){
   if(_mk && _mk.parentNode) _mk.parentNode.removeChild(_mk);
   w.live=false; w.working=false; w.inflight=false; w.open=false;
   delete w.status; delete w.resp; delete w.thinking; delete w.tools; delete w.turn; delete w.remaining; delete w.inter;
-  if(steps&&steps.length){ w.steps=steps; return; }
+  if(steps&&steps.length){
+    w.steps=steps;
+    // 位置归一到本轮结论之前；紧邻的重复泡就地并掉（render 里那道闸也会做，
+    // 但它要等下一次绘制，而中间任何一次 loadNewMessages 都会先跑 groupProcess）。
+    _hoistProcBeforeAnswer(messages, w);
+    _collapseProcSegments(messages);
+    return;
+  }
   var idx=messages.indexOf(w);
   if(idx>=0) messages.splice(idx,1);
 }
@@ -7927,18 +9045,24 @@ function finalizeLiveProc(w, steps){
 // 这里把散落的收尾规则收拢：有过程内容就定格，没有就移除。返回是否有变化。
 function finalizeAllLiveProcs(){
   var changed=false;
+  // 收集与删除分开做：finalizeLiveProc 会把泡**搬到本轮答复之前**（见 _hoistProcBeforeAnswer），
+  // 边遍历边搬会让后面的索引整体错位、漏掉没定格的泡。所以先只收集引用，再逐个定格。
+  var todo=[];
   for(var i=messages.length-1;i>=0;i--){
     var m=messages[i];
-    if(m.type==='proc'&&(m.live||m.working)){
-      var st=(m.steps&&m.steps.length)?m.steps:[];
-      if(!st.length&&m.inter){ var il=(m.inter||'').split('\n'); for(var q=0;q<il.length;q++){ if(il[q].trim()) st.push({kind:'inter',text:il[q]}); } }
-      if(!st.length&&m.tools){ for(var t=0;t<m.tools.length;t++) st.push({kind:'tool',name:m.tools[t]}); }
-      if(!st.length&&m.thinking) st.push({kind:'think',text:m.thinking});
-      finalizeLiveProc(m, st);
-      changed=true;
-    } else if(m.working){          // 旧格式 working 泡：内容是进度 HTML，直接丢
+    if(m.type==='proc'&&(m.live||m.working)){ todo.push(m); }
+    else if(m.working){          // 旧格式 working 泡：内容是进度 HTML，直接丢
       messages.splice(i,1); changed=true;
     }
+  }
+  for(var t=0;t<todo.length;t++){
+    var w=todo[t];
+    var st=(w.steps&&w.steps.length)?w.steps:[];
+    if(!st.length&&w.inter){ var il=(w.inter||'').split('\n'); for(var q=0;q<il.length;q++){ if(il[q].trim()) st.push({kind:'inter',text:il[q]}); } }
+    if(!st.length&&w.tools){ for(var k=0;k<w.tools.length;k++) st.push({kind:'tool',name:w.tools[k]}); }
+    if(!st.length&&w.thinking) st.push({kind:'think',text:w.thinking});
+    finalizeLiveProc(w, st);
+    changed=true;
   }
   // 定格 = live 变成"冻结副本"。若本轮已经有服务端占位（或别的定格副本），
   // 不归一化就会在屏幕上留下同一段过程的第二、第三个泡（§_collapseProcSegments）。
@@ -7947,7 +9071,7 @@ function finalizeAllLiveProcs(){
 }
 // 加载缓存时的清理:丢弃旧格式残留工作泡、定格遗留实时泡、清 uid 防撞号
 function cleanupLiveMsgs(list){
-  var out=[];
+  var out=[], _frozen=[];
   for(var i=0;i<list.length;i++){
     var m=list[i];
     delete m.uid;
@@ -7963,12 +9087,14 @@ function cleanupLiveMsgs(list){
         if(!st.length) continue;
         m.steps=st; m.live=false; m.working=false; m.open=false;
         delete m.status; delete m.resp; delete m.thinking; delete m.tools; delete m.inter;
+        _frozen.push(m);   // 定格副本：等下统一归位到本轮结论之前（见 _hoistProcBeforeAnswer）
       }
       out.push(m); continue;
     }
     if(m.working) continue; // 旧格式死工作泡:内容是进度 HTML,当普通消息渲染只会是乱码,直接丢
     out.push(m);
   }
+  for(var fi=0;fi<_frozen.length;fi++) _hoistProcBeforeAnswer(out, _frozen[fi]);
   return out;
 }
 // 历史归并:user 消息之间的段内,最后一条 AI 文本是最终回复,
@@ -8320,15 +9446,25 @@ function recoverPendingReply(tid, wMsg){
 // 上面那行红字还杵在那儿，跟正下方的事实正好相反（用户原话："明明网络恢复下面内容在跑了，报错还在"）。
 // 判据只认**正面证据**：服务端回包说这个话题还在跑（3s 的 tail 探针 / 500ms 的 working 轮询都算）。
 // 这比任何本地定时器推出来的都硬，也不需要用户点「重新发送」去自证。
-// 只撤 err_conn 那一条，且要求它仍是**最后一条用户消息**：用户后来另发一句、
+// 只撤「连接类」那一条，且要求它仍是**最后一条用户消息**：用户后来另发一句、
 // agent 跑的是那一句时，前一句的失败是另一回事，不能顺手抹掉。
+// 🔴 判「连接类」不能只看 err_conn：同一个事件有两个产生点，9068 那条写了 err_conn，
+//    sendAIFlow 的 catch（"网络连接异常：Failed to fetch"）从来没写过 —— 于是那张红字
+//    从诞生起就没有任何撤销路径（2026-11-25 实拍，用户以为"这问题修过"）。
+//    现在按「err_conn 标记 OR 文案前缀」两级判：前缀是兜底，缓存里活着的老红字也能被撤。
+function _isLinkErr(m){
+  if(!m||!m.error) return false;
+  if(m.err_conn) return true;
+  var t=String(m.error_msg||'');
+  return t.indexOf('网络连接异常')===0||t.indexOf('连接中断')===0;
+}
 function clearConnError(tid){
   if(!currentTopic||currentTopic.id!==tid) return false;
   var ui=-1;
   for(var i=messages.length-1;i>=0;i--){ if(messages[i].role==='you'){ ui=i; break; } }
   if(ui<0) return false;
   var m=messages[ui];
-  if(!m.error||!m.err_conn) return false;
+  if(!_isLinkErr(m)) return false;
   m.error=false; m.error_msg=null; m.err_conn=false;
   setSt('thinking','处理中…');   // 状态行也要跟着撤：不能卡上红卡没了、顶栏还写着"连接错误"
   render(); saveCache();
@@ -8355,10 +9491,48 @@ function uploadChatFile(f){
   renderAttachPreview();
   xferAdd({kind:'up', file:f, name:f.name, size:f.size, attach:true, aid:aid, mime:mime, tid:tid});
 }
+// ── 手机端选择文件的两个坑（2026-11-27，症状：弹一下就退回 / 选不了文件）──────────
+// ① input 必须是"渲染树里存在"的元素：display:none 在 Android WebView 上会让
+//    onShowFileChooser 拿到没有布局盒的元素，选择器起来又被立刻取消。
+//    桌面 Chrome 不受影响 —— 所以这个问题只在手机壳子里出现，桌面上永远复现不了。
+// ② 连点/双击会触发两次 onShowFileChooser；APK 的回调入口第一句是
+//    fileChooserCallback?.onReceiveValue(null)：它会把上一次请求取消掉 ⇒ 弹一下就退回。
+//    所以这里加单飞闸门，1.2s 内只认第一次；change / cancel 立刻放行。
+var _attPickAt = 0;
+function _attTrace(ev){
+  try{
+    if(!window.__ATT_TRACE) return;
+    (new Image()).src = '/api/health?_att=' + ev + '_' + Date.now();
+  }catch(e){}
+}
+function _attPickReset(){ _attPickAt = 0; }
+function pickAttachFile(){
+  var now = Date.now();
+  if(now - _attPickAt < 1200){ _attTrace('dup'); return; }   // 连点：第二次直接吞掉
+  _attPickAt = now;
+  var inp = document.getElementById('fileInput');
+  if(!inp){ _attTrace('noinput'); return; }
+  _attTrace('open');
+  try{ inp.click(); }catch(e){ _attTrace('throw'); _attPickAt = 0; }
+}
+// 探针开关：只为下一次真机复现留证据（/api/health?_att=open|dup|change|cancel|unload），
+// 想关掉改成 false 即可，不影响任何功能。
+try{ window.__ATT_TRACE = true; }catch(e){}
+window.addEventListener('pagehide', function(){ _attTrace('unload'); });
+document.addEventListener('cancel', function(e){
+  if(e && e.target && e.target.id === 'fileInput'){ _attTrace('cancel'); _attPickReset(); }
+}, true);
+document.addEventListener('change', function(e){
+  if(e && e.target && e.target.id === 'fileInput'){ _attTrace('change'); _attPickReset(); }
+}, true);
+// 文件管理器那一栏同一个洞，一并堵上
+var _fbPickAt = 0;
+function _fbPickReset(){ _fbPickAt = 0; }
 async function onFileSelect(input){
   var files=input.files;
   for(var i=0;i<files.length;i++) await uploadChatFile(files[i]);
   input.value='';
+  _attPickAt=0;                       // 选完立刻放行，下一次点击不受闸门影响
 }
 // 单个文件 → 文件管理器当前目录（同样只入队）。
 // scope/mode 必须在这里取：上传完成是异步的，那时候用户可能已经切了栏。
@@ -8371,9 +9545,13 @@ function uploadFbFile(f,dest){
 // 否则选择框关闭后 onFbUploadSelect 只能按"当时"的全局作用域猜，会传错目录。
 var fbUploadScope=null;
 function fbPickUpload(btn){
+  // 与 pickAttachFile 同一条闸门：连点会让壳子取消上一次选择（2026-11-27）
+  var now=Date.now();
+  if(now-_fbPickAt<1200) return;
+  _fbPickAt=now;
   fbUploadScope=fbScopeOfEl(btn)||fbScope;
   var inp=document.getElementById('fbUploadInput');
-  if(inp) inp.click();
+  if(inp) inp.click(); else _fbPickAt=0;
 }
 async function onFbUploadSelect(input){
   var sc=fbUploadScope||fbScope; fbUploadScope=null;   // 用完即清：下一次上传必须重新声明来源栏
@@ -8700,8 +9878,8 @@ function _newCmid(){
   for(var i=0;i<16;i++){ s+=h[Math.floor(Math.random()*16)]; }
   return 'c'+Date.now().toString(16)+s;
 }
-async function _doSendInner(){
-  var _cmid=_newCmid();   // 放在最前：任何 await 之前固定下来，重发时同一条 POST 带的还是它
+async function _doSendInner(_cmidArg){
+  var _cmid=_cmidArg||_newCmid();   // 由 doSend 传进来：它要用同一个 id 清「在途」内存标记
   var text=msgInput.value.trim();
   if(!text && !pendingAttachments.length) return;
   // 引用块（微信式）：引用本身不算消息内容 —— 只有正文或附件才允许发送，
@@ -8723,6 +9901,10 @@ async function _doSendInner(){
   pendingQuotes=[]; renderQuoteBar();
   var atts=pendingAttachments.map(function(a){return a.filename;});
   pendingAttachments=[]; renderAttachPreview();
+  // 🔴 写前日志（2026-12-04）：在消息**离开这台设备之前**落盘。
+  // 请求石沉大海 + 用户当场滑掉 APP 时，这是唯一能把这条消息原样找回来的凭据
+  // （重进后由 applyPending 重建成「未确认送达」气泡 + 重新发送按钮）。
+  markSending(sendTid, text, _cmid);
   // 带 cmid：本地乐观气泡与服务端落库行靠这个键精确对齐，不受"时钟偏差/附件清单改写文本"影响
   // interject：这次发送是"AI 说话时插进去的"，气泡上要挂小标（服务端 args 里也有同一标记）
   messages.push({role:'you',text:text,ts:Date.now()/1000,attachments:atts,cmid:_cmid,quotes:_q||null,interject:_interjecting?1:0});
@@ -8775,15 +9957,39 @@ async function _doSendInner(){
       try{ chatAbort.abort(); }catch(er){}
     }
   },700);
+  // ── 无字节超时（2026-12-04）──────────────────────────────────────
+  // 守卫看到 X-Chat-Stream 会**先回响应头、再周期塞心跳**，所以"12 秒连响应头都没到"
+  // 是"这条请求大概率没上链路"的硬证据（不是猜）。
+  // 🔴 只提示、**不 abort**：慢 ≠ 失败。撤标记只由「响应头到达 / doSend 收尾」负责，
+  //    否则一次慢网就会被判死，用户收到的是一条其实发成功的"未送达"。
+  var _hdrSeen=false;
+  var _hdrTimers=window.__sendHdrTimers||(window.__sendHdrTimers={});
+  try{ if(_hdrTimers[sendTid]) clearTimeout(_hdrTimers[sendTid]); }catch(e){}
+  _hdrTimers[sendTid]=setTimeout(function(){
+    if(_hdrSeen) return;
+    if(!currentTopic||currentTopic.id!==sendTid) return;
+    for(var hi=messages.length-1;hi>=0;hi--){
+      var hm=messages[hi];
+      if(hm.role==='you'&&hm.cmid===_cmid&&!hm.error){
+        if(!hm.unconfirmed){ hm.unconfirmed=true; render(); }
+        break;
+      }
+    }
+    setSt('warn','这条消息还没确认送达，仍在等…');
+  },12000);
   try {
     // X-Chat-Stream: 守卫看到它就把响应切成 chunked 并立刻回响应头 + 周期心跳，
     // 让手机在 agent 跑完前就"收到过字节"→ 浏览器不会再把这条 POST 当断线重放（重复消息治本环）。
     var r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Chat-Stream':'1'},body:JSON.stringify({message:text,topic_id:currentTopic?currentTopic.id:'',attachments:atts,client_msg_id:_cmid,quotes:_q||null}),signal:chatAbort.signal});
+    // 响应头到了 = 请求确实被收下（守卫先回头再转发）⇒ 停表并撤"未确认"
+    _hdrSeen=true;
+    try{ if(_hdrTimers[sendTid]){ clearTimeout(_hdrTimers[sendTid]); delete _hdrTimers[sendTid]; } }catch(e){}
     var data=await r.json();
     if(abortWatch){ clearInterval(abortWatch); abortWatch=null; }
     // 插话：后端已把消息注入运行中的循环（不起第二个并行循环）。
     // 移除本次发送新建的过程泡，原循环的过程泡继续实时刷新；用户气泡保留。
     if(data && data.status==='injected'){
+      clearUndelivered(sendTid, _cmid, text);   // 已注入运行中的循环 = 服务端确实收到了
       if(sendPoll){ clearInterval(sendPoll); sendPoll=null; }
       for(var mi=messages.length-1;mi>=0;mi--){ if(messages[mi]===wMsg){ messages.splice(mi,1); break; } }
       render(); saveCache();
@@ -8836,6 +10042,7 @@ async function _doSendInner(){
       return;
     }
     if(!currentTopic||currentTopic.id!==sendTid){
+      clearUndelivered(sendTid, _cmid, text);   // data 已到手 = 请求到达过服务端，存档作废
       // 用户已切走：回复已由服务端持久化，切回该任务时自动加载，绝不写入当前界面
       wMsg.working=false;
       clearInterval(sendPoll); sendPoll=null;
@@ -8936,6 +10143,8 @@ async function _doSendInner(){
       topicTitle.textContent=dispTitle(currentTopic);
     }
   } catch(e){
+    _hdrSeen=true;   // 已经失败/中断，别再让超时提示抢戏
+    try{ if(_hdrTimers[sendTid]){ clearTimeout(_hdrTimers[sendTid]); delete _hdrTimers[sendTid]; } }catch(e2){}
     if(abortWatch){ clearInterval(abortWatch); abortWatch=null; }
     if(e && e.name==='AbortError'){
       // 主动释放连接（等待回答中）：agent 仍在后台跑，改轮询等待，回答后结果照常落地
@@ -8999,7 +10208,7 @@ async function _doSendInner(){
 
     var errMsg='网络连接异常：'+(e.message||'请检查网络后重试');
     for(var mi=messages.length-1;mi>=0;mi--){ if(messages[mi]===wMsg){ messages.splice(mi,1); break; } }
-    for(var ei=messages.length-1;ei>=0;ei--){ if(messages[ei].role==='you'){ messages[ei].error=true; messages[ei].error_msg=errMsg; break; } }
+    for(var ei=messages.length-1;ei>=0;ei--){ if(messages[ei].role==='you'){ messages[ei].error=true; messages[ei].error_msg=errMsg; messages[ei].err_conn=true; break; } }
     // 这里只敢确认"我没拿到回复"，不敢确认"服务端没收到"（请求可能已入库、只是响应丢了）。
     // 无所谓：存档的对账判据是 cmid —— 服务端真有这条，下次同步就会把它清掉。
     markUndelivered(sendTid, text, _cmid, errMsg);
@@ -9102,6 +10311,10 @@ async function doSend(){
   var myTid=currentTopic?currentTopic.id:null;
   var _t=msgInput.value.trim();
   if(!_t && !pendingAttachments.length) return;
+  // 在 doSend 这一层生成并持有 cmid：_doSendInner 走完后 finally 才能**精确**清掉
+  // 「这条还在飞」的内存标记（window._inflightCmid，见 applyPending 的判据）。
+  // 放到 _doSendInner 里生成的话，finally 拿不到同一个值。
+  var _cm=_newCmid();
   // 🔴 本任务已有发送在途 = AI 正在跑 ⇒ 这句是**插话**，不是重复提交。
   // 旧实现这里 `return;` 一句吞掉：同一个窗口里「AI 说着话、我在下面打一句回车」
   // 完全没有反应（回车、按钮都一样），只能先按停止再说一遍。于是插话通道实际上
@@ -9109,8 +10322,14 @@ async function doSend(){
   if(myTid && _sendingTopics[myTid]){ await doInterject(); return; }
   if(myTid) _sendingTopics[myTid]=true; // 记录真正在跑的任务
   _setBtnStopping();  // 按钮切到停止态
-  try { await _doSendInner(); }
+  // 在途登记必须在 _doSendInner 之前：applyPending 靠它区分"还在等"和"没送到"
+  try{ (window._inflightCmid||(window._inflightCmid={}))[_cm]=1; }catch(e){}
+  try { await _doSendInner(_cm); }
   finally {
+    // 先撤「在途」，再做下面的收尾判定 —— 顺序反了会让刚标好的红字
+    // 在下一轮对账里又被当成"还在飞"跳过。
+    try{ if(window._inflightCmid) delete window._inflightCmid[_cm]; }catch(e){}
+    _clearUnconfirmed(_cm);   // 成功有结果、失败有红字，灰标功成身退
     if(myTid) delete _sendingTopics[myTid];
     _stopPending=false;
     // 发送方收工 ≠ 服务端收工：HTTP 断了 / 等待回答时主动释放连接，agent 都还在后台跑
@@ -9142,9 +10361,13 @@ async function doSend(){
 var _interjecting=false;   // 本次发送是插话（只用于给乐观气泡打标，不参与任何判据）
 async function doInterject(){
   var myTid=currentTopic?currentTopic.id:null;
+  var _cm=_newCmid();   // 与 doSend 同款：写前日志/在途标记要认同一个 id
   _interjecting=true;
-  try { await _doSendInner(); }
+  try{ (window._inflightCmid||(window._inflightCmid={}))[_cm]=1; }catch(e){}
+  try { await _doSendInner(_cm); }
   finally {
+    try{ if(window._inflightCmid) delete window._inflightCmid[_cm]; }catch(e){}
+    _clearUnconfirmed(_cm);
     _interjecting=false;
     // 收尾不看本地 bool，按服务端真相定按钮（AI 还在跑就该停着）
     _syncSendBtn(myTid);
@@ -9221,6 +10444,34 @@ _orbWatchStart();
   document.addEventListener('click',function(e){
     if(topicSwipeOpen&&!e.target.closest('.topic-swipe')) closeTopicSwipe();
   });
+
+  // ── PC 右键菜单（2026-11-29）──────────────────────────────────
+  // 只在 ≥769px 接管；移动端没有右键，长按/左滑一律保持原样（这里直接 return，不 preventDefault）。
+  // 空白处和分类卡片不接管 —— 让浏览器/壳子自己的菜单照旧。
+  topicList.addEventListener('contextmenu',function(e){
+    if(window.innerWidth<=768) return;
+    var wrap=e.target.closest?e.target.closest('.topic-swipe'):null;
+    if(!wrap) return;
+    e.preventDefault();
+    openTopicCtx(wrap, e.clientX, e.clientY);
+  });
+  document.addEventListener('click',function(e){
+    if(!document.getElementById('topicCtxMenu')) return;
+    if(e.target.closest&&e.target.closest('#topicCtxMenu')) return;  // 菜单项自己收
+    closeTopicCtx();
+  });
+  document.addEventListener('keydown',function(e){
+    if(e.key!=='Escape') return;
+    if(!document.getElementById('topicCtxMenu')) return;  // 没开就别抢输入框的 Esc（那是停止生成）
+    closeTopicCtx();
+  });
+  // 只在任务列表自身滚动时收菜单。🔴 不能挂 document 的 capture scroll：右侧聊天区
+  // 在任务运行时一直滚（#chatBox 跟底 + 过程泡刷新，实测 150ms 内就有事件），
+  // 菜单会"一闪就没"，看起来像右键根本没反应。
+  topicList.addEventListener('scroll',function(){
+    if(document.getElementById('topicCtxMenu')) closeTopicCtx();
+  },{passive:true});
+  window.addEventListener('resize',closeTopicCtx);
 })();
 // Closed by default in HTML; open on desktop
 if(window.innerWidth>768) setSidebarOpen(true, false);
@@ -12065,6 +13316,62 @@ function xferRunUpload(it,done){
   };
   reader.readAsDataURL(it.file);
 }
+// ── 原生落盘（2026-11-27）─────────────────────────────────────────────
+// 手机壳子（com.dayan.app）的 Native.saveStart/saveChunk/saveEnd 直接写
+// 公共"下载/大眼/"目录：DISPLAY_NAME 用这里给的真名，MIME 也用这里给的，
+// 完全绕开 WebView 对 blob: URL 的扩展名猜测（那里只会得到 <uuid>.txt）。
+function _xferBlobToU8(blob){
+  return new Promise(function(res,rej){
+    if(blob.arrayBuffer){ blob.arrayBuffer().then(function(ab){ res(new Uint8Array(ab)); },rej); return; }
+    var fr=new FileReader();
+    fr.onload=function(){ res(new Uint8Array(fr.result)); };
+    fr.onerror=function(){ rej(new Error('读取失败')); };
+    fr.readAsArrayBuffer(blob);
+  });
+}
+function _xferB64(u8){
+  var s='', CH=0x8000;
+  for(var i=0;i<u8.length;i+=CH) s+=String.fromCharCode.apply(null,u8.subarray(i,i+CH));
+  return btoa(s);
+}
+// 扩展名 → MIME。blob.type 靠不住（fetch 回来是 octet-stream，blob 默认空），
+// 所以按文件名的扩展名定；不认识的再退回 blob.type。
+function _xferMimeByName(n){
+  var m=String(n||'').toLowerCase().match(/\.([a-z0-9]+)$/); if(!m) return '';
+  var t={pdf:'application/pdf',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',
+    webp:'image/webp',bmp:'image/bmp',svg:'image/svg+xml',ico:'image/x-icon',
+    mp4:'video/mp4',mov:'video/quicktime',webm:'video/webm',m4v:'video/x-m4v',
+    mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',m4a:'audio/mp4',flac:'audio/flac',aac:'audio/aac',
+    zip:'application/zip',rar:'application/vnd.rar','7z':'application/x-7z-compressed',
+    txt:'text/plain',md:'text/markdown',log:'text/plain',csv:'text/csv',tsv:'text/tab-separated-values',
+    json:'application/json',xml:'text/xml',html:'text/html',htm:'text/html',css:'text/css',
+    js:'application/javascript',py:'text/x-python',c:'text/x-c',h:'text/x-c',ino:'text/x-c',
+    doc:'application/msword',
+    docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xls:'application/vnd.ms-excel',
+    xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ppt:'application/vnd.ms-powerpoint',
+    pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    apk:'application/vnd.android.package-archive',bin:'application/octet-stream'};
+  return t[m[1]]||'';
+}
+// 返回 true = 已成功落盘；返回字符串 = 失败原因。
+function _xferSaveNative(it,u8,blob){
+  var N=window.Native;
+  var name=it.name||'下载文件';
+  var mime=_xferMimeByName(name);
+  if(!mime&&blob&&blob.type&&blob.type!=='text/plain') mime=blob.type;
+  var r=N.saveStart(name,mime||'');
+  if(!r||String(r).indexOf('ok:')!==0) return String(r||'无法开始保存');
+  var token=String(r).substring(3), CH=192*1024;
+  for(var o=0;o<u8.length;o+=CH){
+    var res=N.saveChunk(token,_xferB64(u8.subarray(o,o+CH)));
+    if(res!=='ok'){ try{ N.saveAbort(token); }catch(_e){} return String(res||'写入失败'); }
+  }
+  var fin=N.saveEnd(token);
+  if(!fin||String(fin).indexOf('ok:')!==0) return String(fin||'保存失败');
+  return true;
+}
 function xferRunDownload(it,done){
   fetch(it.url).then(function(resp){
     if(!resp.ok) throw new Error('HTTP '+resp.status);
@@ -12082,6 +13389,17 @@ function xferRunDownload(it,done){
     }
     return pump();
   }).then(function(blob){
+    // [2026-11-27] 手机壳子：交给原生落盘（文件名/MIME 由页面明确给出）。
+    // 以前一律 blob: + <a download>：WebView 的 DownloadListener 拿不到 download 属性，
+    // blob 也没有 Content-Disposition，MIME 又被默认成 text/plain ⇒
+    // URLUtil.guessFileName 把扩展名猜成 .txt（"下载的文件后缀变 txt"的根因）。
+    if(window.Native&&Native.saveStart){
+      return _xferBlobToU8(blob).then(function(u8){
+        var res=_xferSaveNative(it,u8,blob);
+        if(res!==true) throw new Error(res||'保存失败');
+        done(true);
+      });
+    }
     var a=document.createElement('a'), u=URL.createObjectURL(blob);
     a.href=u; a.download=it.name;
     document.body.appendChild(a); a.click(); a.remove();
@@ -15367,24 +16685,52 @@ msgInput.addEventListener('input',function(){
 
 
 // ── 服务健康检查（/api/health）─────────────────────
+// 🔴 一次失败不许报。8 秒一轮的 /api/health，弱网下丢一个包就 `服务离线`，
+//    下一个包通了又立刻变回 `就绪` —— 顶栏红字按 8 秒周期来回闪
+//    （2026-11-29 探针实测：50% 丢包 ⇒ 每 8.00s 红/清各一次；60% 丢包 ⇒ 变红后一直红）。
+//    判据改成两侧都要攒够次数：连续 SVC_FAIL_TO_DOWN 次失败才宣布离线（3 次 ≈ 24s），
+//    离开离线态还要连续 SVC_OK_TO_UP 次成功（2 次 ≈ 16s）才撤红字 ——
+//    只攒失败不攒成功的话，抖动中间夹一个成功包就能把红字抹掉，看上去照样是闪。
+//    已离线时失败次数到点只是重新确认一次，不重复打扰（setSt 幂等）。
 var svcWasDown=false;
+var SVC_FAIL_TO_DOWN=3;   // 连续失败几次才敢说「离线」
+var SVC_OK_TO_UP=2;       // 连续成功几次才敢撤红字
+var svcFails=0, svcOks=0;
+// 弱网下 fetch 会挂起（既不 resolve 也不 reject），而 setInterval 不会等它 ——
+// 没有在途锁就会有 2~3 个请求同时在路上，它们一起失败能一次凑够「连续 3 次」，
+// 判据当场失效。锁必须有，但也必须能自救：挂死超过 20s 强制放行
+// （与 _tailBusy / _wdBusy 同一套写法）。
+var _svcBusy=false, _svcBusyAt=0;
 async function checkSvcStatus(){
+  if(_svcBusy && Date.now()-_svcBusyAt<20000) return;
+  _svcBusy=true; _svcBusyAt=Date.now();
   try {
     var r=await fetch('/api/health');
     var h=await r.json();
+    svcFails=0;
     if(h.bridge_ready){
+      svcOks++;
+      // 从离线态往回走：攒够连续成功次数才撤红字，中途再断一次就从头数
+      if(svcWasDown && svcOks<SVC_OK_TO_UP) return;
+      svcWasDown=false; svcOks=0;
       // Don't overwrite "processing" / "composing" with "ready" — poll handles that
       if(!workingDot.classList.contains('pulse')){
         setSt('','就绪');
       }
-      svcWasDown=false;
     } else {
+      // 服务活着、只是桥接没就绪：确定性状态，不用攒次数（成功计数照旧清零）
+      svcWasDown=true; svcOks=0;
       setSt('error','服务未就绪');
-      svcWasDown=true;
     }
   } catch(e){
-    setSt('error','服务离线');
-    svcWasDown=true;
+    svcOks=0;                 // 断过一次，「连续成功」从头数
+    svcFails++;
+    if(svcFails>=SVC_FAIL_TO_DOWN){
+      svcWasDown=true;
+      setSt('error','服务离线');
+    }
+  } finally {
+    _svcBusy=false;
   }
 }
 // Theme
@@ -15862,6 +17208,9 @@ var _tailState={tid:null,lastId:-1,working:false};
 var _tailBusy=false;
 var _tailBusyAt=0;   // _tailBusy 置 true 的时刻（看门狗用：卡死超过 30s 强制解锁）
 var _tailWorking=false;   // 最近一次探针测到的"服务端在跑"（供 _topicBusy 用）
+// 哪个任务的运行态**已由服务端确认**（_seedTail 播种时置位，切任务时清空）。
+// 失败卡的红条靠它把关：没确认过 working 就不许断言"这一轮停住了"，见 render 的 err 分支。
+var _busyKnownTid='';
 var _tailMiss=0;   // 探针不可用时的兜底计数（见 pollTopicTail）
 var _tailWarnAt=0; // pollTopicTail 异常告警节流时间戳（见其 catch）
 
@@ -15905,6 +17254,10 @@ function _seedTail(tid,lastId,working){
   if(!tid) return;
   _tailState={tid:tid,lastId:(typeof lastId==='number'?lastId:-1),working:!!working};
   _tailWorking=!!working;
+  // 本函数只在"刚从服务端拿到一帧"时被调（切任务 / 结论重取 / 增量 / 预加载）⇒
+  // 此刻的 working 才是可信的。失败卡的红条就等这一刻（见 render 的 err 分支）。
+  // 只在播种对象就是当前任务时置位：预加载别的任务不许替当前任务下结论。
+  try{ if(currentTopic&&currentTopic.id===tid) _busyKnownTid=tid; }catch(e){}
   // 播种的就是服务端真相（/api/topic/switch、loadConclusions、topic/messages 都带回 working）：
   // 顺手同步按钮，否则"切回正在跑的任务"要等到下一次 3s 探针才把按钮立红。
   // 只在播种的对象就是当前任务时同步 —— 预加载别的任务不许动当前任务的按钮。
@@ -15913,7 +17266,7 @@ function _seedTail(tid,lastId,working){
   // 正是"未送达存档"对账的最佳时点 —— 同 cmid 带服务端 id 就说明这条真送达了。
   // 放在这里而不是调用方，是为了让所有"从服务端拉过"的路径都自动覆盖到（含预加载分支，
   // applyPending 自己有 currentTopic 守卫，不会动别的任务）。2026-10-09
-  try{ applyPending(tid); }catch(e){}
+  try{ if(applyPending(tid)) render(); }catch(e){}   // 返回 true = 有气泡被就地标红/重建
 }
 
 // 就地更新末尾占位的"最后一步"（不重取消息；render 按签名短路，内容没变不会白重建）
@@ -17736,7 +19089,7 @@ function pushSettingsView(name) {
   var _f=document.getElementById('settingsBody');
   if(_f){ _f.classList.add('nav-fwd'); setTimeout(function(){ _f.classList.remove('nav-fwd'); },300); }
   settingsStack.push(name);
-  document.getElementById('spTitle').textContent = ({versions:'时间机器',system:'系统',tunnel:'公网访问',model:'模型配置',web:'Web设置',compress:'策略设置',recycle:'回收站',changelog:'变更日志',avatar:'头像设置',theme:'主题',interface:'界面',mind:'自我思绪整理',websearch:'联网搜索',mobile:'移动端配对',assets:'资产库',feedback:'消息反馈'})[name]||name;
+  document.getElementById('spTitle').textContent = ({versions:'时间机器',system:'系统',tunnel:'公网访问',model:'模型配置',web:'Web设置',compress:'策略设置',recycle:'回收站',changelog:'变更日志',avatar:'头像设置',theme:'主题',interface:'界面',mind:'自我思绪整理',websearch:'联网搜索',mobile:'移动端配对',assets:'资产库',feedback:'消息反馈',space:'空间清理',spacefiles:'任务文件'})[name]||name;
   if (name === 'versions') loadVersions();
   else if (name === 'mind') loadMindSettings();
   else if (name === 'feedback') loadMessageFeedback();
@@ -17753,6 +19106,8 @@ function pushSettingsView(name) {
   else if (name === 'interface') loadInterfaceSettings();
   else if (name === 'assets') renderAssetLibSettings();
   else if (name === 'mobile') renderMobilePairing();
+  else if (name === 'space') loadDiskSpace();
+  else if (name === 'spacefiles') renderDiskFilesPage();
 }
 
 function spBackClick(){
@@ -17768,7 +19123,7 @@ function settingsBack() {
     renderSettingsMenu();
   } else {
     var name = settingsStack[settingsStack.length-1];
-    document.getElementById('spTitle').textContent = ({versions:'时间机器',system:'系统',tunnel:'公网访问',model:'模型配置',web:'Web设置',compress:'策略设置',recycle:'回收站',changelog:'变更日志',avatar:'头像设置',theme:'主题',interface:'界面',mind:'自我思绪整理',websearch:'联网搜索',assets:'资产库',feedback:'消息反馈'})[name]||name;
+    document.getElementById('spTitle').textContent = ({versions:'时间机器',system:'系统',tunnel:'公网访问',model:'模型配置',web:'Web设置',compress:'策略设置',recycle:'回收站',changelog:'变更日志',avatar:'头像设置',theme:'主题',interface:'界面',mind:'自我思绪整理',websearch:'联网搜索',assets:'资产库',feedback:'消息反馈',space:'空间清理',spacefiles:'任务文件'})[name]||name;
     if (name === 'versions') loadVersions();
     else if (name === 'mind') loadMindSettings();
     else if (name === 'feedback') loadMessageFeedback();
@@ -17784,6 +19139,8 @@ function settingsBack() {
     else if (name === 'theme') loadThemeSettings();
     else if (name === 'interface') loadInterfaceSettings();
     else if (name === 'assets') renderAssetLibSettings();
+    else if (name === 'space') loadDiskSpace();
+    else if (name === 'spacefiles') renderDiskFilesPage();
   }
 }
 
@@ -17883,6 +19240,10 @@ function _ensureMindBoard(){
     // §100：故事链 / 权威记忆 / 知识库 —— 三样都是"已经沉下来的东西"，
     // 它们不是"这一轮对话的记忆"，也不是"网络里的边"，各自一张卡摊开。
     + '<div id="mindPaneKnow" class="mb-pane" style="display:none"></div>'
+    // 2026-12-02 「提示词」页：把所有固定系统提示词摆出来，页面上直接改。
+    + '<div id="mindPanePrompt" class="mb-pane" style="display:none"></div>'
+    // 2026-12-02 「反思」页：把每轮答卷里的 system_issue / my_error 当工单列出来。
+    + '<div id="mindPaneReflect" class="mb-pane" style="display:none"></div>'
     + '</div>'
     // §96 底部分页条：三个 tab（记忆 / 自我备忘 / 记忆网络）+ 刷新。
     // 它是容器自己最底下的一条，材质照抄对话页输入框（--mat-* 四件套）。
@@ -17904,6 +19265,10 @@ function _ensureMindBoard(){
     +               'onclick="switchMindTab(\'net\')">记忆网络</button>'
     +       '<button type="button" class="mb-tab" data-tab="know" role="tab" '
     +               'onclick="switchMindTab(\'know\')">知识</button>'
+    +       '<button type="button" class="mb-tab" data-tab="prompt" role="tab" '
+    +               'onclick="switchMindTab(\'prompt\')">提示词</button>'
+    +       '<button type="button" class="mb-tab" data-tab="reflect" role="tab" '
+    +               'onclick="switchMindTab(\'reflect\')">反思</button>'
     +     '</div>'
     +     '<button type="button" class="mb-icon" onclick="reloadMindBoard()" '
     +             'title="重新读取" aria-label="重新读取">'
@@ -17931,7 +19296,7 @@ function _ensureMindBoard(){
 }
 
 // 看板有哪些页 —— 只在这里写一次（加一页只改这一行 + 上面两处 DOM）。
-var _MIND_TABS = ['mem', 'memo', 'net', 'know'];
+var _MIND_TABS = ['mem', 'memo', 'net', 'know', 'prompt', 'reflect'];
 function _isMindTab(n){ return _MIND_TABS.indexOf(n) >= 0; }
 
 function openMindBoard(tab){
@@ -18152,6 +19517,8 @@ function renderMindSettings(d){
   _paintMindHero(d);
   paintMindLive(d.live, d.running);
   paintNetLive((d.network || {}).live, (d.network || {}).running);
+  // 召回日志明细不随 /api/mind 下发，单独拉一次（拉不到只这一块空着）
+  loadRecallLog();
 }
 
 function switchMindTab(name, keep){
@@ -18159,7 +19526,9 @@ function switchMindTab(name, keep){
   var panes = {mem: document.getElementById('mindPaneMem'),
                memo: document.getElementById('mindPaneMemo'),
                net: document.getElementById('mindPaneNet'),
-               know: document.getElementById('mindPaneKnow')};
+               know: document.getElementById('mindPaneKnow'),
+               prompt: document.getElementById('mindPanePrompt'),
+               reflect: document.getElementById('mindPaneReflect')};
   for(var k in panes){
     if(panes[k]) panes[k].style.display = (k === _mindTab) ? '' : 'none';
   }
@@ -18174,6 +19543,16 @@ function switchMindTab(name, keep){
   if(_mindTab === 'mem'){
     var sm = document.getElementById('mindPaneMem');
     if(sm && !sm.innerHTML.trim()) loadSysMemPane();
+  }
+  // 「提示词」页同样懒加载：第一次切进来才拉 /api/prompts
+  if(_mindTab === 'prompt'){
+    var sp = document.getElementById('mindPanePrompt');
+    if(sp && !sp.innerHTML.trim()) loadPromptsPane();
+  }
+  // 「反思」页同样懒加载：第一次切进来才拉 /api/reflections
+  if(_mindTab === 'reflect'){
+    var sr = document.getElementById('mindPaneReflect');
+    if(sr && !sr.innerHTML.trim()) loadReflectPane();
   }
   // 切 tab 时把实时长文重绘一次：两个会话可能都在跑，谁在跑就画谁
   if(_mindState){
@@ -18456,11 +19835,426 @@ function _knowPaneHtml(d){
   return h;
 }
 
+// 2026-12-02 召回日志明细渲染。数据来自 /api/recall_log（只读日志）。
+// 为什么单独拉：/api/mind 每次切 tab 都请求，塞明细会把切 tab 拖慢。
+var _REC_STATUS_TXT = {ok: '已判定', no_reply: '没回复·跳过', stale: '太旧·跳过', pending: '等回填'};
+// 问卷 verdict 的中文。留空中文也不兜底成“正常”——没填就是没填。
+var _REC_VERDICT = {some_useful: '有真用上的', background: '只算铺垫', noise: '基本是噪音', not_seen: '没顾上看', cant_judge: '判不了·信息不足'};
+
+async function loadRecallLog(){
+  var stEl = document.getElementById('mindRecallStat');
+  var lsEl = document.getElementById('mindRecallList');
+  if(!stEl || !lsEl) return;
+  var d = null;
+  try{
+    var r = await fetch('/api/recall_log?limit=12');
+    d = await r.json();
+  }catch(e){
+    stEl.textContent = '读取失败: ' + ((e && e.message) || e);
+    return;
+  }
+  if(!d || !d.ok){
+    stEl.textContent = '读取失败: ' + ((d && d.error) || '接口没返回 ok');
+    return;
+  }
+  stEl.textContent = d.line || '（暂无数据）';
+  var rec = d.recent || [];
+  if(!rec.length){
+    lsEl.innerHTML = '<div class="mb-empty">还没有召回记录。</div>';
+    return;
+  }
+  var h = '';
+  rec.forEach(function(p){
+    var items = p.items || [];
+    var okj = (p.judge_status === 'ok');
+    var usedTxt = (p.used_count == null || p.judged_count == null)
+      ? '' : (' · 用上 ' + p.used_count + '/' + p.judged_count);
+    h += '<div style="border-top:1px solid var(--border);padding:9px 0">';
+    h += '<div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--tdim)">'
+       + '<span>' + esc((p.ts || '').slice(5)) + ' · 推 ' + items.length + '/' + (p.n_candidates || 0) + ' 条</span>'
+       + '<span style="flex:0 0 auto">' + esc(_REC_STATUS_TXT[p.judge_status] || p.judge_status || '')
+       + (okj ? usedTxt : '') + (p.survey ? ' · 📝已答卷' : '') + '</span></div>';
+    if(p.query){
+      h += '<div style="font-size:12px;color:var(--text);margin:4px 0 5px;line-height:1.5">'
+         + '「' + esc(p.query) + '」</div>';
+    }
+    items.forEach(function(it){
+      // 标记优先级：我自己填的答卷 > 机器文本回填。
+      // 为什么自己填的更权威：文本重合只能测“说得像不像”，测不到“真影响了判断”。
+      var mark = '?', col = 'var(--tdim)';
+      var tag = it.survey_tag;
+      if(tag === 'changed'){ mark = '✓✓'; col = '#3fb950'; }
+      else if(tag === 'useful'){ mark = '✓'; col = '#3fb950'; }
+      else if(tag === 'misleading'){ mark = '⚠'; col = '#f85149'; }
+      else if(tag === 'offtopic'){ mark = '✗'; col = 'var(--tdim)'; }
+      else if(it.used === true){ mark = '✓'; col = '#3fb950'; }
+      else if(it.used === false){ mark = '✗'; }
+      var rel = (it.relevance == null) ? '' : Number(it.relevance).toFixed(2);
+      h += '<div class="mb-recall-row" style="display:flex;gap:6px;font-size:11.5px;line-height:1.8;padding:0 2px">'
+         + '<span style="flex:0 0 auto;color:' + col + ';font-weight:600">' + mark + '</span>'
+         + '<span style="flex:0 0 auto;color:var(--tdim);min-width:52px">#' + esc(it.id) + '</span>'
+         + '<span style="flex:0 0 auto;color:var(--tdim);opacity:.72;min-width:52px">' + esc(it.layer || '') + '</span>'
+         + '<span style="flex:0 0 auto;color:var(--tdim);opacity:.72;min-width:26px">' + rel + '</span>'
+         + '<span style="flex:1 1 auto;min-width:0;word-break:break-word;line-height:1.6;color:var(--text);opacity:.9"'
+         + ' title="' + escAttr(it.text_head || '') + '">' + esc(it.text_head || '') + '</span></div>';
+    });
+    // 2026-12-02 答卷块：这一轮我自己怎么看的。
+    // 两部分——系统哪里该改（一段话）、我自己哪里想错了（一段话）。
+    // 空就不渲染那一行：允许留空是有意设计，没新问题写套话比不写更糟。
+    if(p.survey){
+      var sv = p.survey;
+      var vtxt = _REC_VERDICT[sv.verdict] || sv.verdict || '';
+      var cnt = '真影响 ' + (sv.changed || []).length
+              + ' · 有用 ' + (sv.useful || []).length
+              + ' · 跑题 ' + (sv.offtopic || []).length
+              + ' · 误导 ' + (sv.misleading || []).length;
+      h += '<div style="margin:6px 0 0;padding:7px 9px;background:var(--bg2,rgba(128,128,128,.07));'
+         + 'border-left:2px solid #58a6ff;border-radius:4px;font-size:11.5px;line-height:1.65">';
+      h += '<div style="color:var(--tdim);margin-bottom:3px">📝 我填的答卷'
+         + (vtxt ? ' · <b style="color:var(--text)">' + esc(vtxt) + '</b>' : '')
+         + (sv.status === 'no_answer' ? ' · <b style="color:var(--tdim)">没判</b>' : '')
+         + (sv.confidence ? ' · 把握' + esc(sv.confidence) : '') + '</div>';
+      h += '<div style="color:var(--tdim);opacity:.85">' + esc(cnt)
+         + (sv.reply_chars != null ? ' · 正文 ' + sv.reply_chars + ' 字' : '')
+         + (sv.n_tools != null ? ' · 工具 ' + sv.n_tools + ' 次' : '') + '</div>';
+      if(sv.status === 'no_answer'){
+        h += '<div style="margin-top:3px;color:var(--tdim);opacity:.85">'
+           + '这轮没判：回复正文太短，没有可回顾的表述（硬判会把相关的记忆误标成噪音）</div>';
+      }
+      if(sv.system_issue){
+        h += '<div style="margin-top:4px;color:var(--text)"><span style="color:var(--tdim)">系统该改：</span>'
+           + esc(sv.system_issue) + '</div>';
+      }
+      if(sv.my_error){
+        h += '<div style="margin-top:3px;color:var(--text)"><span style="color:var(--tdim)">我想错的：</span>'
+           + esc(sv.my_error) + '</div>';
+      }
+      if(!sv.system_issue && !sv.my_error && sv.status !== 'no_answer'){
+        h += '<div style="margin-top:3px;color:var(--tdim);opacity:.7">（没新问题，留空）</div>';
+      }
+      h += '</div>';
+    }
+    h += '</div>';
+  });
+  lsEl.innerHTML = h;
+}
+
+
+// ── 2026-12-02「提示词」看板：把散在 .py 里的固定提示词摆出来，页面上直接改 ──
+// 数据走 /api/prompts（读注册表当前生效值），写入走 /api/prompts/save。
+// 为什么值得单独一页：这些文本决定我每轮「被怎么问、被要求怎么答」。
+// 以前改一个问法要动 .py、重启进程、你重开大眼，一轮迭代五分钟；
+// 现在改完下一轮就生效 —— 调提示词这件事本来就该是快速试探、立刻看结果。
+// ── 反思工单（2026-12-02）─────────────────────────────
+// 每轮答完后系统会静默跑一次问卷，产出两段话：系统哪里该改 / 我自己哪里想错了。
+// 这里把它们当工单列出来：一条一段、带状态、能关。
+// 为什么单独一页而不塞进「记忆网络」：那是「我记住了什么」，这是「我该改什么」，
+// 一个是资产一个是欠账，混在一张卡里就分不清该看哪个。
+var _RF_DATA = null, _RF_FILTER = 'open', _RF_BUSY = false, _RF_AT = 0;
+var _RF_ST = {open: '待处理', done: '已解决', ignored: '不理它'};
+var _RF_VERDICT = {some_useful: '有真用上的', background: '只算铺垫', noise: '基本是噪音',
+                   not_seen: '没顾上看', cant_judge: '判不了'};
+// 缓存 30 秒：太短则每切一次 tab 都拉，太长则新答卷迟迟不出现。
+var _RF_TTL = 30000;
+
+async function loadReflectPane(force){
+  var host = document.getElementById('mindPaneReflect');
+  if(!host) return;
+  if(_RF_DATA && !force && (Date.now() - _RF_AT) < _RF_TTL){ _rfRender(host); return; }
+  host.innerHTML = '<div class="mb-empty">读取中…</div>';
+  var d = null;
+  try{
+    var r = await fetch('/api/reflections');
+    d = await r.json();
+  }catch(e){
+    host.innerHTML = '<div class="mb-empty">读取失败：' + esc((e && e.message) || e) + '</div>';
+    return;
+  }
+  if(!d || !d.ok){
+    host.innerHTML = '<div class="mb-empty">读取失败：' + esc((d && d.error) || '接口没返回 ok') + '</div>';
+    return;
+  }
+  _RF_DATA = d;
+  _RF_AT = Date.now();
+  _rfRender(host);
+}
+
+function _rfChip(key, label){
+  return '<button type="button" class="rf-chip' + (_RF_FILTER === key ? ' on' : '') + '" '
+       + 'onclick="_rfSetFilter(\'' + key + '\')">' + esc(label) + '</button>';
+}
+
+function _rfSetFilter(k){
+  _RF_FILTER = k;
+  var host = document.getElementById('mindPaneReflect');
+  if(host) _rfRender(host);
+}
+
+function _rfRender(host){
+  var d = _RF_DATA || {};
+  var items = d.items || [], c = d.counts || {};
+  var h = '';
+
+  h += '<div class="sp-section mb-wide"><h4>反思工单</h4>';
+  h += '<div class="mb-note">每轮答完之后我自己的那两段话，一条一段当成工单。'
+     + '左边是处置：改完了点「已解决」，看过不想改点「不理它」。</div>';
+  h += '<div class="rf-bar">';
+  h += _rfChip('open', '待处理 ' + (c.open || 0));
+  h += _rfChip('done', '已解决 ' + (c.done || 0));
+  h += _rfChip('ignored', '不理它 ' + (c.ignored || 0));
+  h += _rfChip('all', '全部 ' + (c.total || 0));
+  h += '<span class="rf-sp"></span>';
+  h += '<button type="button" class="rf-btn" onclick="loadReflectPane(true)">重新读取</button>';
+  h += '</div></div>';
+
+  var list = [];
+  for(var i = 0; i < items.length; i++){
+    if(_RF_FILTER === 'all' || items[i].status === _RF_FILTER) list.push(items[i]);
+  }
+  if(!list.length){
+    h += '<div class="sp-section mb-wide"><div class="mb-empty">'
+       + (_RF_FILTER === 'open' ? '没有待处理的工单。' : '这一类没有工单。') + '</div></div>';
+  }
+  for(var j = 0; j < list.length; j++) h += _rfCard(list[j]);
+  host.innerHTML = h;
+}
+
+function _rfCard(it){
+  var h = '<div class="sp-section mb-wide rf-card rf-' + it.status + '">';
+  // 顶部一行：类型 / 时间 / 编号 / 状态。编号放最后且缩小 —— 它是查证用的，不是给人读的。
+  h += '<div class="rf-top">';
+  h += '<span class="rf-kind rf-kind-' + (it.kind === 'mine' ? 'mine' : 'sys') + '">'
+     + esc(it.kind_label || '') + '</span>';
+  h += '<span class="rf-ts">' + esc((it.ts || '').slice(5, 16)) + '</span>';
+  h += '<span class="rf-st rf-st-' + it.status + '">' + esc(_RF_ST[it.status] || it.status) + '</span>';
+  h += '<span class="rf-id">' + esc(it.id) + '</span>';
+  h += '</div>';
+  h += '<div class="rf-txt">' + esc(it.text || '') + '</div>';
+  // 元信息：当时推了几条、那轮问卷的结论。判断工单时这两个是最直接的背景。
+  var meta = '当时推了 ' + (it.n_pushed || 0) + ' 条';
+  if(it.verdict) meta += ' · 那轮问卷：' + (_RF_VERDICT[it.verdict] || it.verdict);
+  h += '<div class="rf-meta">' + esc(meta) + '</div>';
+  h += '<div class="rf-acts">';
+  if(it.status !== 'done'){
+    h += '<button type="button" class="rf-btn ok" onclick="setReflectStatus(\'' + it.id + '\',\'done\')">已解决</button>';
+  }
+  if(it.status !== 'ignored'){
+    h += '<button type="button" class="rf-btn" onclick="setReflectStatus(\'' + it.id + '\',\'ignored\')">不理它</button>';
+  }
+  if(it.status !== 'open'){
+    h += '<button type="button" class="rf-btn" onclick="setReflectStatus(\'' + it.id + '\',\'open\')">重新打开</button>';
+  }
+  h += '<span class="rf-say" id="rfsay_' + esc(it.id) + '"></span>';
+  h += '</div></div>';
+  return h;
+}
+
+// 改状态只改本地那一条，不整页重拉 —— 重拉会把人正在读的位置冲掉。
+async function setReflectStatus(id, status){
+  if(_RF_BUSY) return;
+  _RF_BUSY = true;
+  try{
+    var r = await fetch('/api/reflections/status', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id: id, status: status})
+    });
+    var d = await r.json();
+    if(!d || !d.ok) throw new Error((d && (d.msg || d.error)) || '没返回 ok');
+    var items = (_RF_DATA && _RF_DATA.items) || [];
+    for(var i = 0; i < items.length; i++){
+      if(items[i].id === id){ items[i].status = status; break; }
+    }
+    _rfRecount();
+    var host = document.getElementById('mindPaneReflect');
+    if(host) _rfRender(host);
+  }catch(e){
+    var s = document.getElementById('rfsay_' + id);
+    if(s){ s.textContent = '改失败：' + ((e && e.message) || e); s.style.color = '#c0392b'; }
+  }finally{
+    _RF_BUSY = false;
+  }
+}
+
+function _rfRecount(){
+  var items = (_RF_DATA && _RF_DATA.items) || [];
+  var c = {open: 0, done: 0, ignored: 0, total: items.length};
+  for(var i = 0; i < items.length; i++){
+    var s = items[i].status;
+    if(c[s] !== undefined) c[s]++;
+  }
+  if(_RF_DATA) _RF_DATA.counts = c;
+}
+
+var _PP_CACHE = null;
+
+async function loadPromptsPane(force){
+  var host = document.getElementById('mindPanePrompt');
+  if(!host) return;
+  if(_PP_CACHE && !force){ host.innerHTML = _ppHtml(_PP_CACHE); _ppAutosize(host); return; }
+  host.innerHTML = '<div class="mb-empty">读取中…</div>';
+  var d = null;
+  try{
+    var r = await fetch('/api/prompts');
+    d = await r.json();
+  }catch(e){
+    host.innerHTML = '<div class="mb-empty">读取失败：' + esc((e && e.message) || e) + '</div>';
+    return;
+  }
+  if(!d || !d.ok){
+    host.innerHTML = '<div class="mb-empty">读取失败：' + esc((d && d.error) || '接口没返回 ok') + '</div>';
+    return;
+  }
+  _PP_CACHE = d.items || [];
+  host.innerHTML = _ppHtml(_PP_CACHE);
+  _ppAutosize(host);
+}
+
+// 文本框高度接到内容实际需要的高度：问法这类长文本，调的时候得一览无余。
+// 上限 720px（约占满屏 3/4）—— 再高就变成「一屏一个框」，反而看不到别的条。
+// 只渲染后算一次；用户手动拖拽（resize:vertical）后不再干预。
+function _ppAutosize(host){
+  var tas = host.querySelectorAll('textarea');
+  for(var i = 0; i < tas.length; i++){
+    var t = tas[i];
+    t.style.height = 'auto';
+    var need = t.scrollHeight + 2;
+    t.style.height = Math.min(Math.max(need, 96), 720) + 'px';
+  }
+}
+
+function _ppHtml(items){
+  if(!items || !items.length){
+    return '<div class="mb-empty">还没有登记任何提示词。</div>';
+  }
+  var custom = items.filter(function(x){ return x.is_custom; }).length;
+  var h = '';
+  // 整页的说明卡。用 .mb-wide 跨满整行 —— 说明是给整页看的，不该跟内容抢列宽。
+  h += '<div class="sp-section mb-wide"><h4>提示词总表</h4>';
+  h += '<div style="font-size:12px;color:var(--tdim);line-height:1.75">'
+     + '共 <b>' + items.length + '</b> 条，<b>' + custom + '</b> 条被改过。<br>'
+     + '改完<b>下一轮就生效</b>，不用重启进程。清空内容或点「还原」= 回到代码默认值。<br>'
+     + '这里只收<b>固定</b>提示词 —— 每轮会变的内容（任务名、记忆、时间）不在其中。'
+     + '</div></div>';
+  // 每条提示词自己一张卡、跨满整行：编辑长文本需要宽度，两三列会窄得没法改。
+  items.forEach(function(x){ h += _ppCard(x); });
+  return h;
+}
+
+function _ppCard(x){
+  var key = esc(x.key);
+  var badge = x.is_custom
+    ? '<span style="color:#c9821a;font-weight:600"> · 已改</span>' : '';
+  // 行数按字数估：一行约 70 字（宽卡 + 12px 等宽字体）。
+  // 下限 4 行保证短提示词也有可点的编辑区，上限 26 行避免一张卡吃掉整屏。
+  var rows = Math.max(4, Math.min(26, Math.ceil((x.chars || 0) / 70)));
+  // 行高 12px * 1.7 ≈ 20.4px，加 padding 上下 20 + 边框 2。
+  // 🔴 必须内联写 min-height/max-height：全站 textarea 有 max-height:100px（对话输入框
+  //   的规则），不覆盖的话 1247 字的问卷 prompt 只能看到三行，根本没法调。
+  var boxH = Math.max(4, rows) * 21 + 24;
+  var h = '';
+  h += '<div class="sp-section mb-wide">';
+  h += '<h4>' + esc(x.group) + '</h4>';
+  h += '<div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline">';
+  h += '<div style="font-weight:600;font-size:13.5px">' + esc(x.title) + badge + '</div>';
+  h += '<div style="font-size:11px;color:var(--tdim);white-space:nowrap">'
+     + x.chars + ' 字' + (x.is_custom ? ' · 默认 ' + x.default_chars + ' 字' : '')
+     + '</div></div>';
+  h += '<div style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:var(--tdim);margin:2px 0 8px">'
+     + key + '</div>';
+  if(x.desc){
+    h += '<div style="font-size:12px;color:var(--tdim);line-height:1.7;margin-bottom:6px">'
+       + esc(x.desc) + '</div>';
+  }
+  if(x.note){
+    h += '<div style="font-size:11.5px;color:var(--tdim);opacity:.85;margin-bottom:8px">'
+       + '⚠ ' + esc(x.note) + '</div>';
+  }
+  h += '<textarea id="ppta_' + key + '" spellcheck="false" rows="' + rows + '" '
+     + 'style="display:block;width:100%;box-sizing:border-box;'
+     + 'font-family:ui-monospace,Menlo,Consolas,monospace;'
+     + 'font-size:12px;line-height:1.7;padding:10px 12px;border:1px solid var(--border);'
+     + 'border-radius:9px;background:transparent;color:inherit;'
+     + 'min-height:' + boxH + 'px;max-height:none;resize:vertical">'
+     + esc(x.text) + '</textarea>';
+  h += '<div style="margin-top:9px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">';
+  h += '<button type="button" onclick="savePrompt(\'' + key + '\')" '
+     + 'style="padding:5px 14px;border-radius:7px;border:1px solid var(--accent,#4a7dff);'
+     + 'background:var(--accent,#4a7dff);color:#fff;font-size:12px;cursor:pointer">保存</button>';
+  h += '<button type="button" onclick="resetPrompt(\'' + key + '\')" '
+     + 'style="padding:5px 14px;border-radius:7px;border:1px solid var(--border);'
+     + 'background:transparent;color:inherit;font-size:12px;cursor:pointer">还原</button>';
+  h += '<span id="ppmsg_' + key + '" style="font-size:11.5px;color:var(--tdim)"></span>';
+  h += '</div></div>';
+  return h;
+}
+
+function _ppSay(key, txt, color){
+  var m = document.getElementById('ppmsg_' + key);
+  if(m){ m.textContent = txt; m.style.color = color || 'var(--tdim)'; }
+}
+
+async function _ppPost(url, key, text){
+  _ppSay(key, '保存中…', 'var(--tdim)');
+  try{
+    var body = {key: key};
+    if(text !== undefined) body.text = text;
+    var r = await fetch(url, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)
+    });
+    return await r.json();
+  }catch(e){
+    return {ok: false, msg: '网络错误：' + ((e && e.message) || e)};
+  }
+}
+
+async function savePrompt(key){
+  var ta = document.getElementById('ppta_' + key);
+  if(!ta) return;
+  var d = await _ppPost('/api/prompts/save', key, ta.value);
+  if(d && d.ok){
+    await loadPromptsPane(true);
+    _ppSay(key, '✓ ' + (d.msg || '已保存'), '#2e8b57');
+  }else{
+    _ppSay(key, (d && (d.msg || d.error)) || '保存失败', '#c0392b');
+  }
+}
+
+async function resetPrompt(key){
+  var ta = document.getElementById('ppta_' + key);
+  if(ta && !confirm('把这条还原成代码默认值？你现在改的内容会丢掉。')) return;
+  var d = await _ppPost('/api/prompts/reset', key);
+  if(d && d.ok){
+    await loadPromptsPane(true);
+    _ppSay(key, '✓ ' + (d.msg || '已还原'), '#2e8b57');
+  }else{
+    _ppSay(key, (d && (d.msg || d.error)) || '还原失败', '#c0392b');
+  }
+}
+
+
 function _netPaneHtml(d){
   var net = d.network || {}, cfg = net.cfg || {}, st = net.net || {};
   var h = '';
   h += '<div class="sp-section"><h4>记忆网络现状</h4>';
   h += '<div id="mindNetStat">' + _netStatHtml(st) + '</div></div>';
+
+  // 2026-12-02 召回日志明细：每次推了哪几条、后来用没用。
+  // 数据走 /api/recall_log（只读日志），不塞进 /api/mind —— 那边每次切 tab 都拉，
+  // 塞明细会把切 tab 拖慢。这里异步单独拉，拉不到就只这一块空着。
+  h += '<div class="sp-section mb-wide"><h4>记忆召回日志</h4>';
+  h += '<div class="mb-note">每次召回推了哪几条、后来到底用没用上。'
+     + '✓=真用上了 ✗=跑题/没用上 ⚠=把我带歪了 ?=还没判定。'
+     + '优先看蓝框里的答卷——那是我自己填的；机器文本重合只当参考。</div>';
+  h += '<div id="mindRecallStat" class="sp-info" style="white-space:pre-line">加载中…</div>';
+  h += '<div id="mindRecallList" class="mb-sec-list"></div>';
+  h += '<div style="font-size:11px;color:var(--tdim);line-height:1.7;margin-top:8px">'
+     + '★ 两种判定不同源：① 机器回填——下一轮看回复里有没有用到（只测字面像不像，'
+     + '实测与随机对照组零区分力）；② 答卷——我自己回顾后填的。'
+     + '两者不一致时以答卷为准。</div></div>';
+
 
   var presets = ['02:00', '04:00', '06:00', '13:00', '23:00'];
   var presetHtml = presets.map(function(t){
@@ -19753,6 +21547,504 @@ async function recycleClearAll(){
     loadRecycleBin();
   }catch(e){ alert('清空失败: '+e.message); }
 }
+
+// ═══ 设置 → 空间清理（2026-11-13）═══
+// 数据：/api/disk/scan 扫 data/missions/<topic_id>/（每个任务的文件落盘位置）
+//       /api/disk/task 单任务明细（按大小降序），/api/disk/delete* 删除
+// 全量实测 75 GB / 52 万文件 ⇒ 列表必须分页：默认 60 行，点「显示更多」再加。
+// 扫描慢（首页 ~4s，冷启动），所以 GET 先回缓存、后台线程再刷新，进度条只改宽度不重建 DOM。
+var _dkSnap=null,_dkPoll=null,_dkQ='',_dkOnlyOrphan=false,_dkShown=60;
+var _dkCurTid='',_dkFiles=null,_dkFileSel={},_dkFileShown=300,_dkFileQ='',_dkFQTimer=null;
+
+function _dkFmt(b){
+  b=Number(b)||0;
+  if(b>=1073741824) return (b/1073741824).toFixed(b>=10737418240?1:2)+' GB';
+  if(b>=1048576) return (b/1048576).toFixed(b>=104857600?0:1)+' MB';
+  if(b>=1024) return Math.round(b/1024)+' KB';
+  return Math.round(b)+' B';
+}
+function _dkNum(n){
+  n=Number(n)||0;
+  if(n>=100000000) return (n/100000000).toFixed(2)+' 亿';
+  if(n>=10000) return (n/10000).toFixed(1)+' 万';
+  return String(n);
+}
+function _dkDate(ts){
+  if(!ts) return '—';
+  var d=new Date(ts*1000); if(isNaN(d.getTime())) return '—';
+  function p(x){return ('0'+x).slice(-2);}
+  return d.getFullYear()+'/'+p(d.getMonth()+1)+'/'+p(d.getDate());
+}
+function _dkFindTask(tid){
+  var a=(_dkSnap&&_dkSnap.tasks)||[];
+  for(var i=0;i<a.length;i++) if(a[i].tid===tid) return a[i];
+  return null;
+}
+function _dkStopPoll(){ if(_dkPoll){ clearInterval(_dkPoll); _dkPoll=null; } }
+
+function loadDiskSpace(force){
+  _dkStopPoll();
+  var body=document.getElementById('settingsBody'); if(!body) return;
+  if(!_dkSnap){
+    body.innerHTML='<div class="dk-wrap"><div class="dk-hero"><div class="dk-hero-label">空间清理</div>'
+      +'<div class="dk-hero-num" style="font-size:16px">正在读取…</div>'
+      +'<div class="dk-hero-sub">首次扫描约 4 秒，之后走缓存</div></div></div>';
+  }
+  fetch('/api/disk/scan'+(force?'?refresh=1':''))
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if(d.error){ body.innerHTML='<div class="center-msg">'+esc(d.error)+'</div>'; return; }
+      _dkSnap=d;
+      _dkRenderSpace();
+      if(d.state==='scanning'||d.state==='idle') _dkStartPoll();
+    })
+    .catch(function(e){ body.innerHTML='<div class="center-msg">加载失败：'+esc(e.message||e)+'</div>'; });
+}
+
+function _dkStartPoll(){
+  if(_dkPoll) return;
+  _dkPoll=setInterval(function(){
+    var cur=(typeof settingsStack!=='undefined'&&settingsStack.length)?settingsStack[settingsStack.length-1]:'';
+    if(cur!=='space'){ _dkStopPoll(); return; }
+    fetch('/api/disk/scan').then(function(r){return r.json();}).then(function(d){
+      if(d.error) return;
+      _dkSnap=d;
+      if(d.state==='scanning'){
+        var el=document.getElementById('dkProg');
+        var tx=document.getElementById('dkProgTxt');
+        var pct=d.total?Math.round(d.done*100/d.total):0;
+        if(el) el.style.width=pct+'%';
+        if(tx) tx.textContent='已扫 '+d.done+' / '+d.total+' 个目录';
+      }else{
+        _dkStopPoll(); _dkRenderSpace();
+      }
+    }).catch(function(){});
+  },1500);
+}
+
+function _dkOnQ(v){ _dkQ=v; _dkShown=60; _dkRenderTaskList(); }
+function _dkToggleOrphan(){ _dkOnlyOrphan=!_dkOnlyOrphan; _dkShown=60; _dkRenderSpace(); }
+function _dkMore(){ _dkShown+=60; _dkRenderTaskList(); }
+
+function _dkRenderSpace(){
+  var body=document.getElementById('settingsBody'); if(!body) return;
+  var s=_dkSnap||{};
+  if(s.state==='error'){ body.innerHTML='<div class="center-msg">扫描失败：'+esc(s.error||'未知错误')+'</div>'; return; }
+  var scanning=(s.state==='scanning'||s.state==='idle');
+  var tasks=s.tasks||[];
+  var h='<div class="dk-wrap">';
+
+  if(scanning && !tasks.length){
+    var pct=s.total?Math.round(s.done*100/s.total):0;
+    h+='<div class="dk-hero"><div class="dk-hero-label">正在扫描任务占用</div>'
+      +'<div class="dk-hero-num" style="font-size:19px;margin-top:6px">'+(s.total?((s.done||0)+' / '+s.total):'准备中…')+'</div>'
+      +'<div class="dk-hero-sub" id="dkProgTxt">正在遍历 data/missions…</div>'
+      +'<div class="dk-prog"><i id="dkProg" style="width:'+pct+'%"></i></div></div></div>';
+    body.innerHTML=h;
+    return;
+  }
+
+  h+='<div class="dk-hero"><div class="dk-hero-label">任务文件占用</div>'
+    +'<div class="dk-hero-num">'+_dkFmt(s.missions_bytes)+'</div>'
+    +'<div class="dk-hero-sub">'+tasks.length+' 个任务目录 · '+_dkNum(s.missions_files)+'个文件</div>'
+    +'<div class="dk-hero-row">'
+    +'<div class="dk-hero-cell"><b>'+_dkFmt(s.orphan_bytes)+'</b><span>可清理 · 任务已删除</span></div>'
+    +'<div class="dk-hero-cell"><b>'+_dkFmt(s.db_bytes)+'</b><span>聊天主库（不动）</span></div>'
+    +'</div>';
+  if(scanning) h+='<div class="dk-prog"><i id="dkProg" style="width:'+(s.total?Math.round(s.done*100/s.total):0)+'%"></i></div>';
+  if(s.disk_total){var _dratio=s.disk_free/Math.max(1,s.disk_total);
+    h+='<div class="dk-disk'+(_dratio<0.05?' warn':'')+'">磁盘剩余 '+_dkFmt(s.disk_free)+' / 共 '+_dkFmt(s.disk_total)+'</div>';}
+  h+='</div>';
+
+  if(s.orphan_bytes>0 && s.orphan_tasks>0){
+    h+='<button class="dk-btn danger wide" onclick="_dkDeleteOrphans(this)">清理 '+s.orphan_tasks+' 个残留目录 · '+_dkFmt(s.orphan_bytes)+'</button>';
+  }
+
+  h+='<div class="dk-filter">'
+    +'<input class="dk-search" id="dkQ" placeholder="搜索任务名 / ID" value="'+esc(_dkQ)+'" oninput="_dkOnQ(this.value)">'
+    +'<button class="dk-chip'+(_dkOnlyOrphan?' on':'')+'" onclick="_dkToggleOrphan()">只看残留</button>'
+    +'</div>';
+  h+='<div id="dkListHost"></div>';
+
+  var others=s.others||[];
+  var pend='';
+  for(var i=0;i<others.length;i++){
+    var o=others[i];
+    pend+='<div class="dk-cache"><div class="dk-cache-main"><div class="dk-cache-n">'+esc(o.label)+'</div>'
+      +'<div class="dk-cache-d">'+esc(o.note)+'</div></div>'
+      +'<span class="dk-cache-s">'+_dkFmt(o.bytes)+'</span>'
+      +(o.bytes>0?'<button class="dk-btn" style="padding:4px 8px;font-size:10.5px" data-key="'+escAttr(o.key)+'" onclick="_dkClearCache(this.getAttribute(\'data-key\'),this)">清空</button>':'')
+      +'</div>';
+  }
+
+  if(others.length){
+    h+='<div class="dk-sec-t">缓存与临时文件 · '+_dkFmt(others.reduce(function(a,b){return a+(b.bytes||0);},0))+'</div>'
+      +'<div class="dk-list">'+pend+'</div>';
+  }
+
+  h+='<div class="dk-note">只统计 data/missions 里的任务文件（工作区设到外部的任务不计入）。删除不进回收站、无法恢复 —— 动手前先在任务里确认一下这些文件还要不要。</div>';
+  h+='<div class="dk-sec-t">维护</div>';
+  h+='<button class="dk-btn" style="width:100%" onclick="loadDiskSpace(true)">重新扫描</button>';
+  h+='<div style="text-align:center;font-size:9.5px;color:var(--tdim);margin-top:8px">'
+    +(s.finished_at?('上次扫描 '+_dkDate(s.finished_at)):'')+(scanning?' · 正在刷新…':'')+'</div>';
+  h+='</div>';
+
+  body.innerHTML=h;
+  _dkRenderTaskList();
+  var inp=document.getElementById('dkQ');
+  if(inp && _dkQ){ try{ inp.focus(); inp.setSelectionRange(_dkQ.length,_dkQ.length); }catch(e){} }
+}
+
+// 只重建列表本身：搜索框不能跟着重建，否则每打一个字就丢焦点
+function _dkRenderTaskList(){
+  var host=document.getElementById('dkListHost');
+  if(!host){
+    var body=document.getElementById('settingsBody');
+    if(!body) return;
+    var wrap=body.querySelector('.dk-wrap');
+    if(!wrap) return;
+    host=document.createElement('div');
+    host.id='dkListHost';
+    var note=wrap.querySelector('.dk-note');
+    if(note) wrap.insertBefore(host,note); else wrap.appendChild(host);
+  }
+  var s=_dkSnap||{};
+  var all=s.tasks||[];
+  var rows=[];
+  var emptyN=0;
+  for(var i=0;i<all.length;i++){
+    var t=all[i];
+    if(t.bytes<=0){ emptyN++; continue; }
+    if(_dkOnlyOrphan && !t.orphan) continue;
+    if(_dkQ){
+      var q=_dkQ.toLowerCase();
+      var nm=(t.title||'').toLowerCase();
+      if(nm.indexOf(q)<0 && String(t.tid).toLowerCase().indexOf(q)<0) continue;
+    }
+    rows.push(t);
+  }
+  var h='';
+  if(!rows.length){
+    h='<div class="dk-list"><div class="dk-empty">'+(all.length?'没有匹配的任务目录':'还没有可清理的数据')+'</div></div>';
+  }else{
+    h='<div class="dk-list">';
+    var lim=Math.min(rows.length,_dkShown);
+    for(var j=0;j<lim;j++){
+      var t2=rows[j];
+      var label=t2.title||('未命名任务 '+String(t2.tid).slice(0,8));
+      h+='<div class="dk-task" data-tid="'+escAttr(t2.tid)+'" onclick="_dkOpenTask(this.getAttribute(\'data-tid\'))">'
+        +'<div class="dk-task-main"><div class="dk-task-t"><span>'+esc(label)+'</span>'
+        +(t2.orphan?'<span class="dk-tag">任务已删除</span>':'')
+        +(t2.gone?'<span class="dk-tag">已清空</span>':'')+'</div>'
+        +'<div class="dk-task-m">'+_dkDate(t2.mtime)+' · '+_dkNum(t2.files)+'个文件'+(t2.hint?(' · '+esc(t2.hint)):'')+'</div></div>'
+        +'<div class="dk-task-right"><span class="dk-task-sz">'+_dkFmt(t2.bytes)+'</span><span class="arrow">›</span></div></div>';
+    }
+    if(rows.length>lim){
+      h+='<div class="dk-more" onclick="_dkMore()">显示更多（还有 '+(rows.length-lim)+' 个）</div>';
+    }
+    h+='</div>';
+  }
+  if(emptyN && !_dkOnlyOrphan && !_dkQ){
+    h+='<div style="font-size:10px;color:var(--tdim);margin-top:7px;text-align:center">另有 '+emptyN+' 个空目录（0 B）未列出</div>';
+  }
+  host.innerHTML=h;
+}
+
+function _dkOpenTask(tid){
+  if(!tid) return;
+  var t=_dkFindTask(tid);
+  _dkCurTid=tid; _dkFileSel={}; _dkFiles=null; _dkFileShown=300; _dkFileQ='';
+  pushSettingsView('spacefiles');
+  var el=document.getElementById('spTitle');
+  if(el) el.textContent=(t&&t.title)?t.title:'任务文件';
+  _dkLoadFiles(tid,'');
+}
+
+function renderDiskFilesPage(){
+  var body=document.getElementById('settingsBody'); if(!body) return;
+  if(!_dkFiles){ body.innerHTML='<div class="center-msg">读取文件列表…</div>'; return; }
+  _dkRenderFiles();
+}
+
+function _dkLoadFiles(tid,q){
+  var body=document.getElementById('settingsBody'); if(!body) return;
+  if(!_dkFiles) body.innerHTML='<div class="center-msg">读取文件列表…</div>';
+  var url='/api/disk/task?tid='+encodeURIComponent(tid)+'&limit=1200'+(q?('&q='+encodeURIComponent(q)):'');
+  fetch(url).then(function(r){return r.json();}).then(function(d){
+    if(d.error){ body.innerHTML='<div class="center-msg">'+esc(d.error)+'</div>'; return; }
+    _dkFiles=d;
+    if((_dkFileQ||'')!==(q||'')) return;   // 搜索词已经变了，丢弃这次结果
+    _dkRenderFiles();
+  }).catch(function(e){ body.innerHTML='<div class="center-msg">加载失败：'+esc(e.message||e)+'</div>'; });
+}
+
+function _dkRenderFiles(){
+  var body=document.getElementById('settingsBody'); if(!body) return;
+  var d=_dkFiles||{};
+  var h='<div class="dk-wrap">';
+  h+='<div class="dk-hero"><div class="dk-hero-label">该任务占用</div>'
+    +'<div class="dk-hero-num">'+_dkFmt(d.total_bytes)+'</div>'
+    +'<div class="dk-hero-sub">'+_dkNum(d.total_files)+'个文件'
+    +(d.match_files!==d.total_files?(' · 命中 '+_dkNum(d.match_files)+'个'):'')+'</div></div>';
+  h+='<div class="dk-filter"><input class="dk-search" id="dkFQ" placeholder="在路径里搜（如 .mp4 / cache）" value="'+esc(_dkFileQ)+'" oninput="_dkOnFileQ(this.value)"></div>';
+  h+='<div id="dkFileHost"></div>';
+  h+='<div class="dk-danger-zone"><h5>删除整个任务目录</h5>'
+    +'<p>把这个任务目录下的所有文件一次删掉（含 workspace 子目录）。任务本身和聊天记录不受影响。</p>'
+    +'<button class="dk-btn danger" style="width:100%" onclick="_dkDeleteTask(this)">删除整个目录 · '+_dkFmt(d.total_bytes)+'</button></div>';
+  h+='</div>';
+  body.innerHTML=h;
+  _dkRenderFileList();
+  var inp=document.getElementById('dkFQ');
+  if(inp && _dkFileQ){ try{ inp.focus(); inp.setSelectionRange(_dkFileQ.length,_dkFileQ.length); }catch(e){} }
+}
+
+function _dkRenderFileList(){
+  var host=document.getElementById('dkFileHost'); if(!host) return;
+  var d=_dkFiles||{}; var files=d.files||[];
+  var lim=Math.min(files.length,_dkFileShown);
+  var selN=0,selB=0;
+  for(var k in _dkFileSel){ selN++; selB+=_dkFileSel[k]; }
+  var h='<div class="dk-filehead"><label class="dk-checkall"><input type="checkbox" onchange="_dkSelAll(this.checked)"> 全选这 '+Math.min(files.length,_dkFileShown)+' 项</label><span>按大小降序</span></div>';
+  h+='<div class="dk-list">';
+  if(!files.length){
+    h+='<div class="dk-empty">'+(d.match_files===0?'没有匹配的文件':'目录里没有文件')+'</div>';
+  }else{
+    for(var i=0;i<lim;i++){
+      var f=files[i];
+      var idx=f.p.lastIndexOf('/');
+      var nm=idx>=0?f.p.slice(idx+1):f.p;
+      var dir=idx>=0?f.p.slice(0,idx):'';
+      h+='<div class="dk-file" data-p="'+escAttr(f.p)+'" data-n="'+escAttr(nm)+'" onclick="_dkBrowseFile(this)" title="点一下直接看内容">'
+        +'<input type="checkbox" class="dk-cb" data-p="'+escAttr(f.p)+'" data-s="'+f.s+'"'+( _dkFileSel[f.p]?' checked':'')+' onclick="event.stopPropagation()" onchange="_dkToggleFile(this)">'
+        +'<div class="dk-file-main"><div class="dk-file-n">'+esc(nm)+'</div>'+(dir?'<div class="dk-file-p">'+esc(dir)+'</div>':'')+'</div>'
+        +'<div class="dk-file-s">'+_dkFmt(f.s)+'</div></div>';
+    }
+    if(files.length>lim){
+      h+='<div class="dk-more" onclick="_dkFileMore()">显示更多（还有 '+(files.length-lim)+' 个）</div>';
+    }
+    if(d.rest_files>0){
+      h+='<div style="padding:8px 11px;font-size:9.5px;color:var(--tdim);line-height:1.4">'
+        +'另有 '+(d.rest_files)+' 个较小文件（共 '+_dkFmt(d.rest_bytes)+'）没列出；要处理它们用上面的搜索。</div>';
+    }
+  }
+  h+='</div>';
+  h+='<div class="dk-bar"><span class="dk-selinfo">已选 '+selN+' 个 · '+_dkFmt(selB)+'</span>'
+    +'<button class="dk-btn danger"'+(selN?'':' disabled')+' onclick="_dkDeleteFiles()">删除</button></div>';
+  host.innerHTML=h;
+}
+
+function _dkOnFileQ(v){
+  _dkFileQ=v;
+  if(_dkFQTimer) clearTimeout(_dkFQTimer);
+  _dkFQTimer=setTimeout(function(){ _dkFileShown=300; _dkLoadFiles(_dkCurTid,_dkFileQ); },350);
+}
+function _dkFileMore(){ _dkFileShown+=300; _dkRenderFileList(); }
+function _dkToggleFile(cb){
+  var p=cb.getAttribute('data-p');
+  var s=Number(cb.getAttribute('data-s'))||0;
+  if(cb.checked) _dkFileSel[p]=s; else delete _dkFileSel[p];
+  _dkRenderFileBar();
+}
+function _dkSelAll(on){
+  var cbs=document.querySelectorAll('#dkFileHost .dk-cb');
+  for(var i=0;i<cbs.length;i++){
+    var cb=cbs[i];
+    cb.checked=on;
+    var p=cb.getAttribute('data-p');
+    var s=Number(cb.getAttribute('data-s'))||0;
+    if(on) _dkFileSel[p]=s; else delete _dkFileSel[p];
+  }
+  _dkRenderFileBar();
+}
+function _dkRenderFileBar(){
+  var bar=document.querySelector('#dkFileHost .dk-bar'); if(!bar) return;
+  var selN=0,selB=0;
+  for(var k in _dkFileSel){ selN++; selB+=_dkFileSel[k]; }
+  var info=bar.querySelector('.dk-selinfo');
+  var btn=bar.querySelector('.dk-btn');
+  if(info) info.textContent='已选 '+selN+' 个 · '+_dkFmt(selB);
+  if(btn) btn.disabled=!selN;
+}
+
+async function _dkDeleteFiles(){
+  var paths=Object.keys(_dkFileSel);
+  if(!paths.length) return;
+  var b=0; for(var k in _dkFileSel) b+=_dkFileSel[k];
+  var ok=await uiConfirm({title:'删除文件', message:'永久删除 '+paths.length+' 个文件（'+_dkFmt(b)+'）？不进回收站，无法恢复。', okText:'删除', danger:true});
+  if(!ok) return;
+  try{
+    var r=await fetch('/api/disk/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:paths})});
+    var d=await r.json();
+    if(d.error) throw new Error(d.error);
+    _dkFileSel={};
+    if(d.error_count) msgToast('删除 '+d.deleted+' 个，'+d.error_count+' 个失败：'+(d.errors&&d.errors[0]?d.errors[0].error:''),4000);
+    else msgToast('已删除 '+d.deleted+' 个文件，释放 '+_dkFmt(d.freed),2800);
+    _dkLoadFiles(_dkCurTid,_dkFileQ);
+    _dkRefreshSnap();
+  }catch(e){ alert('删除失败：'+e.message); }
+}
+
+async function _dkDeleteTask(btn){
+  var t=_dkFindTask(_dkCurTid);
+  var nm=(t&&t.title)||_dkCurTid;
+  var sz=(_dkFiles&&_dkFiles.total_bytes)||0;
+  var ok=await uiConfirm({title:'删除整个任务目录', message:'把「'+nm+'」产生的所有文件全部删除（'+_dkFmt(sz)+'）？任务和聊天记录还在，但这些文件无法恢复。', okText:'全部删除', danger:true});
+  if(!ok) return;
+  if(btn){ btn.disabled=true; btn.textContent='正在删除…'; }
+  try{
+    var r=await fetch('/api/disk/delete-task',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tid:_dkCurTid})});
+    var d=await r.json();
+    if(d.error) throw new Error(d.error);
+    msgToast('已删除目录，释放 '+_dkFmt(d.freed),3000);
+    _dkRefreshSnap();
+    settingsBack();
+  }catch(e){
+    alert('删除失败：'+e.message);
+    if(btn){ btn.disabled=false; btn.textContent='删除整个目录'; }
+  }
+}
+
+async function _dkDeleteOrphans(btn){
+  var s=_dkSnap||{};
+  var n=s.orphan_tasks||0, b=s.orphan_bytes||0;
+  if(!n) return;
+  var ok=await uiConfirm({title:'清理残留目录', message:'要删除 '+n+' 个「任务已删除、文件还留着」的目录，共 '+_dkFmt(b)+'？不可恢复。', okText:'全部清理', danger:true});
+  if(!ok) return;
+  if(btn){ btn.disabled=true; btn.textContent='正在清理 '+n+' 个目录…'; }
+  try{
+    var r=await fetch('/api/disk/delete-orphans',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    var d=await r.json();
+    if(d.error) throw new Error(d.error);
+    msgToast('已清理 '+d.deleted+' 个目录，释放 '+_dkFmt(d.freed),3200);
+    loadDiskSpace(false);
+  }catch(e){
+    alert('清理失败：'+e.message);
+    if(btn){ btn.disabled=false; btn.textContent='重试'; }
+  }
+}
+
+async function _dkClearCache(key,btn){
+  var s=_dkSnap||{}; var o=null;
+  var arr=s.others||[];
+  for(var i=0;i<arr.length;i++) if(arr[i].key===key) o=arr[i];
+  var ok=await uiConfirm({title:'清空缓存', message:'清空「'+((o&&o.label)||key)+'」里的文件'+(o?('（'+_dkFmt(o.bytes)+'）'):'')+'？这些内容会自动重新生成。', okText:'清空', danger:true});
+  if(!ok) return;
+  if(btn){ btn.disabled=true; }
+  try{
+    var r=await fetch('/api/disk/clear-cache',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:key})});
+    var d=await r.json();
+    if(d.error) throw new Error(d.error);
+    msgToast('已清空，释放 '+_dkFmt(d.freed),2600);
+    loadDiskSpace(false);
+  }catch(e){
+    alert('清空失败：'+e.message);
+    if(btn){ btn.disabled=false; }
+  }
+}
+
+
+// ── 点文件直接看内容：复用应用自带的文件浏览器 + 查看器，不另造一套预览 ──
+// 路径为什么成立：/api/mission-file 的服务端是 os.path.join(workspace, file)，
+// 传绝对路径时 join 会用它整体覆盖 —— 所以哪怕当前打开的是别的任务，也能读对。
+var _dkFbFromDisk=false, _dkCvHooked=false;
+
+function _dkHookViewerClose(){
+  if(_dkCvHooked) return;
+  var orig=window.closeViewer;
+  if(typeof orig!=='function') return;
+  _dkCvHooked=true;
+  window.closeViewer=function(){
+    orig.apply(this,arguments);
+    if(_dkFbFromDisk){
+      _dkFbFromDisk=false;
+      // 等 orig 把查看器收完再收文件栏；否则手机上会停在全屏文件栏里，要连点两次才回得来
+      setTimeout(function(){
+        try{ closeFileBrowser(); }catch(e){}
+        var fb=document.getElementById('fileBrowser'); if(fb) fb.classList.remove('dk-fb-top');
+      },30);
+    }
+  };
+}
+
+function _dkEnsureFilePane(){
+  // 用户停在导图/画布标签下时文件区是 display:none，强行亮出来，
+  // 否则下面把列表画进 fbGrid 也看不见
+  var ids=['fbGrid','fbWorkspace','fbUploadBar'];
+  for(var i=0;i<ids.length;i++){ var el=document.getElementById(ids[i]); if(el) el.style.display=''; }
+  var row=document.querySelector('.fb-path-row'); if(row) row.style.display='';
+  var body=document.getElementById('wsTabBody');
+  if(body && body.style.display!=='none'){ body.style.display='none'; body.innerHTML=''; }
+}
+
+function _dkBrowseFile(el){
+  if(!el) return;
+  var rel=el.getAttribute('data-p')||'';
+  var nm=el.getAttribute('data-n')||'';
+  var absDir=(_dkFiles&&_dkFiles.abs_dir)||'';
+  if(!rel||!nm||!absDir){ msgToast('目录信息缺失，请退出重新进入',2800); return; }
+  var cut=rel.lastIndexOf('/');
+  var sub=cut>=0?rel.slice(0,cut):'';
+  var abs=absDir+(sub?('\\'+sub.replace(/\//g,'\\')):'');
+  _dkHookViewerClose();
+  // 只在自己开的那一次标：用户本来就开着文件栏时，关预览不该把他的栏也收走
+  if(!fbOpen){ _dkFbFromDisk=true; _dkShowFileBrowser(); }
+  _dkLoadAbsDir(abs,0);
+  _dkWaitPreview(nm,0);
+}
+
+// 不走 openFileBrowser()：它内部的 wsTabsLoad 是异步的，回调会调 wsTabBody()
+// 再发一次 workspace 列表 —— 后到就把刚加载的目录盖掉（实测 fbExplorerPath 对了、
+// 列表却是工作区根）。这里只做「把文件栏显示出来」这一件事，请求只发我们这一次。
+function _dkShowFileBrowser(){
+  try{ fbScopeUse('main'); }catch(e){}
+  var fb=document.getElementById('fileBrowser');
+  if(!fb) return;
+  try{
+    var savedW=parseInt(localStorage.getItem('fbW')||'');
+    if(savedW&&savedW>=300) document.documentElement.style.setProperty('--fb-w',savedW+'px');
+  }catch(e){}
+  // 侧栏 z-index 20、文件栏只有 5 —— 窄屏上侧栏会盖住大半个屏幕。
+  // 抬到 30：预览盖在最上面，关掉后设置面板原样还在（不用重进一次空间清理）。
+  fb.classList.add('dk-fb-top');
+  fb.style.display='flex';
+  if(window.innerWidth<=768){
+    var mp=document.getElementById('mainPanel');
+    if(mp){ mp.style.transition='transform .25s ease'; mp.style.transform='translateX(-100%)'; }
+  }
+  fbOpen=true;
+  try{ syncFbBtn(); }catch(e){}
+  if(window.innerWidth>768 && typeof updateFbLayout==='function') updateFbLayout();
+}
+
+function _dkLoadAbsDir(abs,tries){
+  _dkEnsureFilePane();
+  loadWorkspaceFiles(abs,'explorer');
+  setTimeout(function(){
+    // 用 fbLastListDir 判：workspace 模式也会写它，正是覆盖我们的那一路
+    if(fbOpen && fbLastListDir!==abs && tries<3) _dkLoadAbsDir(abs,tries+1);
+  },600);
+}
+
+function _dkWaitPreview(name,n){
+  if(n>80){ msgToast('目录加载超时，可在文件栏里手动点开',3200); _dkFbFromDisk=false; return; }
+  if(!fbOpen) return;
+  for(var i=0;i<fbFilesData.length;i++){
+    if(!fbFilesData[i].is_dir && fbFilesData[i].name===name){
+      try{ openViewerByIdx(i); }catch(e){}
+      return;
+    }
+  }
+  setTimeout(function(){ _dkWaitPreview(name,n+1); },120);
+}
+
+function _dkRefreshSnap(){
+  fetch('/api/disk/scan').then(function(r){return r.json();}).then(function(d){
+    if(d.error) return;
+    _dkSnap=d;
+    var cur=(typeof settingsStack!=='undefined'&&settingsStack.length)?settingsStack[settingsStack.length-1]:'';
+    if(cur==='space') _dkRenderSpace();
+  }).catch(function(){});
+}
 function renderSettingsMenu() {
   document.getElementById('settingsBody').innerHTML = [
     '<div class="sp-menu-group-label">通用</div>',
@@ -19776,6 +22068,7 @@ function renderSettingsMenu() {
     '<div class="sp-menu-item" onclick="pushSettingsView(\'web\')"><span class="sp-menu-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></span><span class="sp-menu-label">Web设置</span><span class="arrow">›</span></div>',
     '<div class="sp-menu-item" onclick="pushSettingsView(\'websearch\')"><span class="sp-menu-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span><span class="sp-menu-label">联网搜索</span><span class="arrow">›</span></div>',
     '<div class="sp-menu-item" onclick="pushSettingsView(\'recycle\')"><span class="sp-menu-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></span><span class="sp-menu-label">回收站</span><span class="arrow">›</span></div>',
+    '<div class="sp-menu-item" onclick="pushSettingsView(\'space\')"><span class="sp-menu-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/></svg></span><span class="sp-menu-label">空间清理</span><span class="arrow">›</span></div>',
     '<div class="sp-divider"></div>',
     '<div class="sp-menu-group-label">其他</div>',
     '<div class="sp-menu-item" onclick="pushSettingsView(\'changelog\')"><span class="sp-menu-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg></span><span class="sp-menu-label">变更日志</span><span class="arrow">›</span></div>',
@@ -21979,6 +24272,8 @@ async function loadSystemInfo() {
     html += '<div style="margin-top:10px"><button class="sp-btn danger" style="width:auto" onclick="restartApp()">🔄 完全重启应用</button>';
     html += '<div class="cfg-hint" style="margin-top:6px">关闭并重新打开整个大眼（桌面壳 + 后端服务全部重载），改代码/改配置后用它一次到位。进行中的对话会被中断。</div></div>';
     html += '</div>';
+    // 2026-12-02 搬走：召回日志属于「记忆网络」看板（用户指出加错地方），
+    // 那里有完整明细。设置页不再重复放一份 —— 同一份数据两个真源，改一处忘了另一处。
     html += '<div class="sp-section"><h4>运行路径</h4><div class="sp-info">';
     html += '代码目录: ' + esc((sys && sys.base_dir) || '?') + '<br>';
     html += '工作目录: ' + esc((sys && sys.cwd) || '?');
@@ -23059,7 +25354,7 @@ ctx.strokeStyle=sp.e.link_type==='cause'?'rgba(255,120,80,0.5)':(getTheme()==='w
 
 
 </script>
-<script src="/mindmap.js?v=20260821a"></script>
+<script src="/mindmap.js?v=20261203d"></script>
 
 
 <!-- ═══ 移动端配对面板 (2026-09-01 v2: 二维码含密钥) ═══ -->
@@ -23117,6 +25412,21 @@ html[data-theme="white"] .row.ai .av{background:linear-gradient(135deg,#eef0f4,#
 html[data-theme="white"] .tool-icon{background:linear-gradient(135deg,#eef0f4,#dde1e8)}
 /* 侧栏层次：纯白卡片浮在浅灰侧栏上 */
 html[data-theme="white"] #sidebar{background:#f2f3f6}
+/* 分类卡片：--surface2/--surface3 只在 :root 给了深色值，白主题必须另铺底色，
+   否则卡片会变成浅灰侧栏上的深色块。边框统一走"黑 8%"，与 .topic-swipe 同调。 */
+html[data-theme="white"] .cat-head{background:#fff;border-color:rgba(16,24,40,.09);box-shadow:0 1px 2px rgba(16,24,40,.04)}
+html[data-theme="white"] .cat-head:hover{background:#f7f9fa;border-color:rgba(16,24,40,.17)}
+html[data-theme="white"] .cat-head .ch-n{background:rgba(0,0,0,.05)}
+html[data-theme="white"] .cat-head.is-uncat{background:#fffaf0;border-color:rgba(190,132,20,.3)}
+html[data-theme="white"] .cat-head.is-uncat:hover{background:#fff5e3;border-color:rgba(190,132,20,.52)}
+html[data-theme="white"] .cat-head.is-uncat .ch-nm,
+html[data-theme="white"] .cat-head.is-uncat .ch-ico,
+html[data-theme="white"] .cat-head.is-uncat .ch-sub{color:#9a6a00}
+html[data-theme="white"] .sb-uncat-tip{background:#fffaf0;border-color:rgba(190,132,20,.3)}
+html[data-theme="white"] .sb-uncat-tip:hover{background:#fff5e3}
+html[data-theme="white"] .sb-uncat-tip .ut-t,
+html[data-theme="white"] .sb-uncat-tip .ut-ico{color:#9a6a00}
+html[data-theme="white"] .cat-head.drop-into{background:rgba(15,157,143,.1);border-color:rgba(15,157,143,.55)}
 /* 卡片底色必须画在外层 .topic-swipe —— 内层 .topic-item 被
    `.topic-swipe .topic-item{background:transparent!important}` 锁死，
    且真正的可见底色来自 .topic-swipe-content(var(--surface2)=#f0f1f4，
@@ -23124,6 +25434,7 @@ html[data-theme="white"] #sidebar{background:#f2f3f6}
 html[data-theme="white"] .topic-swipe{background:#fff;border:1px solid rgba(0,0,0,.06);box-shadow:0 1px 2px rgba(16,24,40,.05);margin-bottom:6px}
 html[data-theme="white"] .topic-swipe-content{background:transparent}
 html[data-theme="white"] .topic-swipe:hover{border-color:rgba(0,0,0,.13);box-shadow:0 3px 8px rgba(16,24,40,.10)}
+html[data-theme="white"] .topic-ctx-menu{box-shadow:0 8px 26px rgba(16,24,40,.16)}
 html[data-theme="white"] .topic-swipe:active{box-shadow:0 1px 2px rgba(16,24,40,.06)}
 /* 选中项：淡绿底 + 细绿条，安静但明确（用更高优先级穿透 transparent!important） */
 html[data-theme="white"] .topic-swipe .topic-item.active{background:#eef8f6 !important;border-color:rgba(15,157,143,.35)}
@@ -23954,6 +26265,11 @@ body.mb-open #topicTitle.hp-skel::after{display:none}
   flex:1 1 322px; min-width:0; margin:0; padding:14px 16px 16px;
   background:var(--mb-card); border:1px solid var(--mb-card-bd); border-radius:14px;
 }
+/* 召回日志明细要跨满整行：它每行包含 id/layer/分数/正文，挤在 322px 的卡里
+   正文只能出二十来字就被截，用户要看“内容对不对”根本看不清。
+   只这一个卡片跨行，别的卡片维持 322px 自适应列数。 */
+#mindBoard .mb-pane > .sp-section.mb-wide{flex:1 1 100%}
+#mindBoard #mindRecallList .mb-recall-row:hover{background:var(--hover); border-radius:6px}
 /* 知识页是唯一"三张卡并排"的 pane：内容多少不同，三张卡的下沿就参差不齐。
    这里让它们等高，列表把剩下的高度吃掉 —— 只对这一页生效，别的 pane 是单列，
    等高没有意义（还会把表单卡片拉长）。 */
@@ -23990,6 +26306,42 @@ body.mb-open #topicTitle.hp-skel::after{display:none}
 }
 #mindBoard .mb-note{font-size:11px; line-height:1.65; color:var(--tdim); margin:-4px 0 10px}
 #mindBoard .mb-empty{font-size:12px; color:var(--tdim); padding:10px 2px}
+/* ── 反思工单（2026-12-02）────────────────────────────
+   一条工单一张卡、跨满整行：正文是整段话，两三列宽会窄得读不下去。
+   颜色只用在「类型」和「状态」两处，正文保持正文字色 —— 这里是拿来读和改的，不是看的。
+   为什么加 .sp-section 前缀：卡片的底色/圆角是 #mindBoard .mb-pane > .sp-section 给的，
+   权重比单个类高，不跟上的话 padding 覆盖不了。 */
+#mindBoard .rf-bar{display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:9px}
+#mindBoard .rf-chip{height:26px; padding:0 11px; border-radius:13px; border:1px solid var(--border2);
+  background:transparent; color:var(--tdim); font-size:12px; cursor:pointer;
+  transition:background .15s, color .15s, border-color .15s}
+#mindBoard .rf-chip:hover{background:var(--hover); color:var(--text)}
+#mindBoard .rf-chip.on{background:var(--accent); border-color:var(--accent); color:#0b1412; font-weight:600}
+#mindBoard .rf-sp{flex:1 1 auto}
+#mindBoard .rf-btn{height:26px; padding:0 11px; border-radius:8px; border:1px solid var(--border2);
+  background:transparent; color:var(--tdim); font-size:12px; cursor:pointer;
+  transition:background .15s, color .15s, border-color .15s}
+#mindBoard .rf-btn:hover{background:var(--hover); color:var(--text)}
+#mindBoard .rf-btn.ok{border-color:var(--success); color:var(--success)}
+#mindBoard .rf-btn.ok:hover{background:var(--success); color:#08150e}
+#mindBoard .mb-pane > .sp-section.rf-card{padding:12px 16px}
+#mindBoard .sp-section.rf-done, #mindBoard .sp-section.rf-ignored{opacity:.62}
+#mindBoard .rf-top{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:7px}
+#mindBoard .rf-kind{font-size:10.5px; font-weight:700; padding:1px 7px; border-radius:5px; letter-spacing:.03em}
+#mindBoard .rf-kind-sys{background:rgba(248,81,73,.14); color:var(--danger)}
+#mindBoard .rf-kind-mine{background:rgba(242,184,75,.14); color:var(--warn)}
+#mindBoard .rf-ts{font-size:11px; color:var(--tdim); font-variant-numeric:tabular-nums}
+#mindBoard .rf-st{font-size:10.5px; color:var(--tdim); border:1px solid var(--border2);
+  border-radius:5px; padding:0 6px; line-height:16px}
+#mindBoard .rf-st-done{color:var(--success); border-color:rgba(61,220,132,.45)}
+#mindBoard .rf-st-ignored{border-style:dashed}
+#mindBoard .rf-id{margin-left:auto; font-family:ui-monospace,Menlo,monospace; font-size:10px;
+  color:var(--tdim); opacity:.72}
+#mindBoard .rf-txt{font-size:13px; line-height:1.8; color:var(--text);
+  white-space:pre-wrap; word-break:break-word; margin-top:2px}
+#mindBoard .rf-meta{font-size:11px; color:var(--tdim); margin-top:8px}
+#mindBoard .rf-acts{display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:9px}
+#mindBoard .rf-say{font-size:11px; color:var(--success)}
 #mindBoard .mb-sec-list{
   display:flex; flex-direction:column; gap:6px;
   /* 高度跟着窗口走，但留出顶栏(147) + 卡片标题(90) + 底部悬浮胶囊(90)。

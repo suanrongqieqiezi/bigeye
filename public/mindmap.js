@@ -33,6 +33,598 @@ function _setMindMapBtn(label, iconSvg) {
   } catch (_) {}
 })();
 
+// ── 最近边连接点（mmSide）──
+// X6 自带的 boundary 是拿「两个锚点的连线」去切矩形：两端在同一列/斜着放的时候，
+// 切点会落到矩形角上，甚至切到不该走的那条边（实测「开始」边从节点顶边穿进框里、
+// 「支线」从右下角斜着划出去）。这里改成：看对方节点中心在自己哪个方向，就取那条边的中点，
+// 与节点上画的连接点小圆完全重合。
+(function () {
+  if (typeof X6 === 'undefined' || !X6.Graph || typeof X6.Graph.registerConnectionPoint !== 'function') return;
+  function sidePointOf(bb, ox, oy) {
+    var cx = bb.x + bb.width / 2, cy = bb.y + bb.height / 2;
+    if (Math.abs(ox - cx) >= Math.abs(oy - cy)) {
+      return new X6.Point(ox >= cx ? bb.x + bb.width : bb.x, cy);
+    }
+    return new X6.Point(cx, oy >= cy ? bb.y + bb.height : bb.y);
+  }
+  X6.Graph.registerConnectionPoint('mmSide', function (line, view, magnet, options) {
+    try {
+      var node = view && view.cell, bb = node && node.getBBox();
+      if (!bb || !bb.width) return line.end;
+      var ox = line.start.x, oy = line.start.y;
+      // 优先用「另一端节点的中心」定向：路由点可能落在框里，方向会翻
+      var ec = this && this.cell && this.cell.isEdge && this.cell.isEdge() ? this.cell : null;
+      if (ec) {
+        var sc = ec.getSourceCell(), tc = ec.getTargetCell();
+        var other = (sc && sc.id === node.id) ? tc : sc;
+        if (other && other.getBBox) {
+          var ob = other.getBBox();
+          if (ob.width) { ox = ob.x + ob.width / 2; oy = ob.y + ob.height / 2; }
+        }
+      }
+      return sidePointOf(bb, ox, oy);
+    } catch (_) {
+      return line.end;
+    }
+  }, true);
+})();
+
+// ── 避障连线（cubic-avoid）──
+// 原来的 cubic-horizontal 只按中点画一条 S 曲线：同列跨节点的边会贴着节点边走，
+// 边上的标签直接压在中间那个节点上（典型：Q1→Q3 那条「②支撑」）。
+// 这里在生成路径前先做碰撞检测，撞了才改形状，而且只允许在**端点附近**改：
+//   1) 平滑外弓（把贝塞尔控制点沿垂直方向推出去）—— 首选，形状最自然；
+//   2) 外侧车道折线（圆角）—— 外弓清不干净时兜底；
+//   3) 都清不干净就原样返回 —— 宁可压一点，也不能画出一条横穿整张图的长线。
+// 🔴 车道必须由「真正挡住这条边的节点」算，且不超过 MAX_OUT；
+//    早期版本取的是全部节点的最外沿，一张 3000px 高的图会算出 3000px 的折返。
+(function () {
+  if (typeof X6 === 'undefined' || !X6.Graph || typeof X6.Graph.registerConnector !== 'function') return;
+
+  var PAD = 6;        // 障碍外扩，给视觉留白
+  var GAP = 12;       // 绕行车道离障碍的余量
+  var RAD = 14;       // 折线拐角半径
+  var MAX_OUT = 300;  // 绕行最多超出「源/目标并集」这么多像素
+  var STEP = 8;       // 外弓步进
+  var KMAX = 320;     // 最大外弓
+  var MAX_SAMP = 90;  // 候选路径最多采样点
+
+  function bezPt(p0, p1, p2, p3, u) {
+    var v = 1 - u, a = v * v * v, b = 3 * v * v * u, c = 3 * v * u * u, d = u * u * u;
+    return { x: a * p0.x + b * p1.x + c * p2.x + d * p3.x, y: a * p0.y + b * p1.y + c * p2.y + d * p3.y };
+  }
+  function cubicPts(p0, p1, p2, p3) {
+    var approx = Math.hypot(p3.x - p0.x, p3.y - p0.y) * 1.2 +
+      (Math.hypot(p1.x - p0.x, p1.y - p0.y) + Math.hypot(p3.x - p2.x, p3.y - p2.y)) * 0.5;
+    var n = Math.max(14, Math.min(MAX_SAMP, Math.ceil(approx / 5)));
+    var out = [];
+    for (var i = 0; i <= n; i++) out.push(bezPt(p0, p1, p2, p3, i / n));
+    return out;
+  }
+  function segHitBox(x1, y1, x2, y2, b) {
+    var dx = x2 - x1, dy = y2 - y1;
+    var px = [-dx, dx, -dy, dy];
+    var qx = [x1 - b.x, b.x + b.w - x1, y1 - b.y, b.y + b.h - y1];
+    var t0 = 0, t1 = 1;
+    for (var i = 0; i < 4; i++) {
+      if (px[i] === 0) { if (qx[i] < 0) return false; }
+      else {
+        var r = qx[i] / px[i];
+        if (px[i] < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+        else { if (r < t0) return false; if (r < t1) t1 = r; }
+      }
+    }
+    return true;
+  }
+  function rectHit(a, b) {
+    return !(a.x + a.w < b.x || b.x + b.w < a.x || a.y + a.h < b.y || b.y + b.h < a.y);
+  }
+  function bboxHit(a, b) {
+    return !(a.x1 < b.x || b.x + b.w < a.x0 || a.y1 < b.y || b.y + b.h < a.y0);
+  }
+  // 采样点落进障碍框的个数（比布尔值更能反映"穿进去多深"）
+  function penCount(pts, boxes) {
+    var c = 0;
+    for (var i = 0; i < pts.length; i++) {
+      var p = pts[i];
+      for (var j = 0; j < boxes.length; j++) {
+        var b = boxes[j];
+        if (p.x > b.x && p.x < b.x + b.w && p.y > b.y && p.y < b.y + b.h) { c++; break; }
+      }
+    }
+    return c;
+  }
+  function ptsLen(pts) {
+    var n = 0;
+    for (var i = 0; i < pts.length - 1; i++) n += Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+    return n;
+  }
+  // 标签宽度估算（中文按 12px、ASCII 按 7px，与 X6 实测基本一致）
+  function labelW(text) {
+    var w = 0;
+    for (var i = 0; i < text.length; i++) w += (text.charCodeAt(i) > 255 ? 12 : 7);
+    return w + 6;
+  }
+  function labelBox(text, cx, cy) {
+    var w = labelW(text);
+    return { x: cx - w / 2, y: cy - 9.5, w: w, h: 19 };
+  }
+  // 圆角折线 → path
+  function roundedPath(pts, r) {
+    if (pts.length < 2) return '';
+    var d = 'M ' + pts[0].x + ' ' + pts[0].y;
+    for (var i = 1; i < pts.length - 1; i++) {
+      var p = pts[i], a = pts[i - 1], b = pts[i + 1];
+      var la = Math.hypot(a.x - p.x, a.y - p.y), lb = Math.hypot(b.x - p.x, b.y - p.y);
+      var rr = Math.min(r, la / 2, lb / 2);
+      if (rr < 0.6) { d += ' L ' + p.x + ' ' + p.y; continue; }
+      var ua = { x: (a.x - p.x) / la, y: (a.y - p.y) / la };
+      var ub = { x: (b.x - p.x) / lb, y: (b.y - p.y) / lb };
+      d += ' L ' + (p.x + ua.x * rr) + ' ' + (p.y + ua.y * rr) +
+        ' Q ' + p.x + ' ' + p.y + ' ' + (p.x + ub.x * rr) + ' ' + (p.y + ub.y * rr);
+    }
+    var last = pts[pts.length - 1];
+    return d + ' L ' + last.x + ' ' + last.y;
+  }
+  function polyPts(pts) {
+    var out = [];
+    for (var i = 0; i < pts.length - 1; i++) {
+      var a = pts[i], b = pts[i + 1];
+      var n = Math.max(6, Math.min(40, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 5)));
+      for (var k = 0; k <= n; k++) out.push({ x: a.x + (b.x - a.x) * k / n, y: a.y + (b.y - a.y) * k / n });
+    }
+    return out;
+  }
+
+  // 端点取「朝向对方的那条边」的中点：
+  // X6 的 boundary 是拿「两端中心连线」去切矩形，遇到同列/看走眼的边会切到角上
+  //（实测 开始 边落在节点左下角，支线 落在右下角），线就像贴在框上、甚至糊进框里。
+  // 这里按中心连线的主方向选边，再取该边中点 —— 与节点上画的连接点小圆完全一致。
+  function sidePoint(box, side) {
+    if (side === 'l') return { x: box.x, y: box.y + box.h / 2 };
+    if (side === 'r') return { x: box.x + box.w, y: box.y + box.h / 2 };
+    if (side === 't') return { x: box.x + box.w / 2, y: box.y };
+    return { x: box.x + box.w / 2, y: box.y + box.h };
+  }
+  function pickSide(box, other) {
+    var dx = (other.x + other.w / 2) - (box.x + box.w / 2);
+    var dy = (other.y + other.h / 2) - (box.y + box.h / 2);
+    if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? 'r' : 'l';
+    return dy >= 0 ? 'b' : 't';
+  }
+  window._mmSidePoint = sidePoint; // 探针用
+
+  // s/t: X6 给的端点；boxes: 其它节点（已外扩）；labText: 标签；labBoxes: 全部节点；
+  // sBox/tBox: 源/目标节点原始 bbox（绕行时用它们重算端点）
+  function routeEdge(s, t, boxes, labText, labBoxes, sBox, tBox, bias) {
+    var dx = t.x - s.x, dy = t.y - s.y;
+    var straight = Math.hypot(dx, dy);
+    var mx = (s.x + t.x) / 2;
+    // bias：同一对节点存在反向边时给一点点固定外弓，让两条线分开（否则完全重合，
+    // 两个标签也必然叠在一起）。正负由边 id 定，稳定不闪。
+    var p1 = { x: mx, y: s.y }, p2 = { x: mx, y: t.y };
+    if (bias) {
+      if (Math.abs(dx) >= Math.abs(dy)) { p1.y += bias; p2.y += bias; }
+      else { p1.x += bias; p2.x += bias; }
+    }
+    var baseD = 'M ' + s.x + ' ' + s.y + ' C ' + p1.x + ' ' + p1.y + ', ' + p2.x + ' ' + p2.y + ', ' + t.x + ' ' + t.y;
+    if (straight < 2) return baseD;
+
+    var basePts = cubicPts(s, p1, p2, t);
+    var mid = basePts[Math.floor(basePts.length / 2)];
+    var lab = labText ? labelBox(labText, mid.x, mid.y) : null;
+
+    // 只在「端点并集 + MAX_OUT」范围内找障碍：范围外的节点不可能被有界绕行碰到
+    var box0 = {
+      x0: Math.min(s.x, t.x) - MAX_OUT - PAD, x1: Math.max(s.x, t.x) + MAX_OUT + PAD,
+      y0: Math.min(s.y, t.y) - MAX_OUT - PAD, y1: Math.max(s.y, t.y) + MAX_OUT + PAD
+    };
+    var near = [], nearLab = [];
+    for (var i = 0; i < boxes.length; i++) if (bboxHit(box0, boxes[i])) near.push(boxes[i]);
+    for (var j = 0; j < labBoxes.length; j++) if (bboxHit(box0, labBoxes[j])) nearLab.push(labBoxes[j]);
+
+    // 自己的两个节点也要挡：绕行车道的横段/竖段很容易从目标节点身上压过去
+    //（端点本来就贴在边框上，所以两头各跳 2 个采样点，只判中段）
+    var selfBoxes = [];
+    if (sBox) selfBoxes.push({ x: sBox.x + 1, y: sBox.y + 1, w: sBox.w - 2, h: sBox.h - 2 });
+    if (tBox) selfBoxes.push({ x: tBox.x + 1, y: tBox.y + 1, w: tBox.w - 2, h: tBox.h - 2 });
+    function penCountSelf(pts) {
+      if (!selfBoxes.length) return 0;
+      var c = 0;
+      for (var i = 2; i < pts.length - 2; i++) {
+        var p = pts[i];
+        for (var j = 0; j < selfBoxes.length; j++) {
+          var b = selfBoxes[j];
+          if (p.x > b.x && p.x < b.x + b.w && p.y > b.y && p.y < b.y + b.h) { c++; break; }
+        }
+      }
+      return c;
+    }
+
+    var basePen = near.length ? penCount(basePts, near) : 0;
+    var baseLab = (lab && nearLab.length) ? nearLab.some(function (b) { return rectHit(lab, b); }) : false;
+    if (!basePen && !baseLab) return baseD;
+
+    var horizontal = Math.abs(dx) >= Math.abs(dy);
+    // 允许偏离弦多远：同列上下相邻节点之间夹着一个 200px 宽的节点时，
+    // 要绕到它外侧（车道 + 标签）就得 240 上下，所以下限给到 260。
+    var devMax = Math.min(300, Math.max(260, straight * 0.25));
+    var best = null; // {d, len}
+
+    var fallback = null; // 干净候选都没有时，留一个「压得最少」的
+    function consider(pts, d) {
+      var L = ptsLen(pts);
+      // 偏离弦太远 = 视觉上"绕出去了"：先算，越界的直接不要
+      var ax = s.x, ay = s.y, bx = t.x, by = t.y, cl = straight || 1, dev = 0;
+      for (var q = 0; q < pts.length; q++) {
+        var dd = Math.abs((bx - ax) * (ay - pts[q].y) - (ax - pts[q].x) * (by - ay)) / cl;
+        if (dd > dev) dev = dd;
+      }
+      if (dev > devMax) return;
+      var penO = near.length ? penCount(pts, near) : 0;
+      var penS = penCountSelf(pts);
+      var labHit = false;
+      if (lab && nearLab.length) {
+        var m = pts[Math.floor(pts.length / 2)];
+        labHit = nearLab.some(function (b) { return rectHit(labelBox(labText, m.x, m.y), b); });
+      }
+      if (penO === 0 && penS === 0 && !labHit) {
+        if (!best || L < best.len) best = { d: d, len: L };
+        return;
+      }
+      // 实在没有干净的，就挑"压得最少"的：压自己两端的节点权重远高于压别人
+      var score = penS * 60 + penO + (labHit ? 0.5 : 0) + L * 1e-6;
+      if (!fallback || score < fallback.score) fallback = { d: d, score: score };
+    }
+
+    // 1) 平滑外弓：控制点沿垂直方向整体推出，形状是单段弧，不会有折角
+    //    弧顶偏移 = 0.75k，所以 k 的上界由 devMax 反推，不用试到 KMAX
+    var kmax = Math.min(KMAX, Math.floor(devMax / 0.75));
+    for (var k = STEP; k <= kmax && !best; k += STEP) {
+      for (var sg = 1; sg >= -1; sg -= 2) {
+        var o = k * sg, q1, q2;
+        if (horizontal) { q1 = { x: mx, y: s.y + o }; q2 = { x: mx, y: t.y + o }; }
+        else { q1 = { x: s.x + o, y: (s.y + t.y) / 2 }; q2 = { x: t.x + o, y: (s.y + t.y) / 2 }; }
+        var cp = cubicPts(s, q1, q2, t);
+        consider(cp, 'M ' + s.x + ' ' + s.y + ' C ' + q1.x + ' ' + q1.y + ', ' + q2.x + ' ' + q2.y + ', ' + t.x + ' ' + t.y);
+      }
+    }
+
+    // 2) 外侧车道折线：车道只从「真正挡住原曲线」的节点算，且受 MAX_OUT 约束
+    if (!best) {
+      var blockers = [];
+      for (var m2 = 0; m2 < near.length; m2++) {
+        if (penCount(basePts, [near[m2]])) blockers.push(near[m2]);
+      }
+      var lo = horizontal ? Math.min(s.y, t.y) : Math.min(s.x, t.x);
+      var hi = horizontal ? Math.max(s.y, t.y) : Math.max(s.x, t.x);
+      // 车道要让开「节点 + 标签」：竖车道要让标签的半个字宽，横车道要让标签的半个行高
+      var lgap = horizontal ? 13 : (labText ? labelW(labText) / 2 + 4 : 0);
+      var lanes = [];
+      blockers.forEach(function (b) {
+        var a = horizontal ? b.y : b.x;
+        var z = horizontal ? b.y + b.h : b.x + b.w;
+        [a - GAP - lgap, z + GAP + lgap].forEach(function (v) {
+          if (v < lo - MAX_OUT || v > hi + MAX_OUT) return; // 有界
+          if (lanes.indexOf(v) < 0) lanes.push(v);
+        });
+      });
+      lanes.sort(function (a, b) { return Math.abs(a - (lo + hi) / 2) - Math.abs(b - (lo + hi) / 2); });
+      // 车道必须在节点的外侧：车道穿过节点本体的话，出边第一段会从框里钻出去
+      function sideForLane(box, lane) {
+        if (!box) return null;
+        if (!horizontal) {
+          if (lane >= box.x + box.w) return 'r';
+          if (lane <= box.x) return 'l';
+          return null;
+        }
+        if (lane >= box.y + box.h) return 'b';
+        if (lane <= box.y) return 't';
+        return null;
+      }
+      for (var li = 0; li < lanes.length && !best; li++) {
+        var lane = Math.round(lanes[li] / 4) * 4;
+        var sSide = sBox ? sideForLane(sBox, lane) : (horizontal ? 'b' : 'r');
+        var tSide = tBox ? sideForLane(tBox, lane) : (horizontal ? 'b' : 'r');
+        if (!sSide || !tSide) continue;
+        var sp = sBox ? sidePoint(sBox, sSide) : s;
+        var tp = tBox ? sidePoint(tBox, tSide) : t;
+        var pts;
+        if (!horizontal) {
+          pts = [{ x: sp.x, y: sp.y }, { x: lane, y: sp.y }, { x: lane, y: tp.y }, { x: tp.x, y: tp.y }];
+        } else {
+          pts = [{ x: sp.x, y: sp.y }, { x: sp.x, y: lane }, { x: tp.x, y: lane }, { x: tp.x, y: tp.y }];
+        }
+        consider(polyPts(pts), roundedPath(pts, RAD));
+      }
+    }
+
+    if (best) return best.d;
+    if (fallback && fallback.score < basePen + (baseLab ? 0.5 : 0)) return fallback.d;
+    return baseD; // 实在绕不开就退回原曲线，宁可压一点也不能乱画
+  }
+
+
+  // ── 标签防重叠（label declutter）──
+  // 标签默认钉在边的 position=0.5：反向双边（A→B、B→A）的两个标签必然完全重合；
+  // 两条线交叉时标签又正好坐在交叉点上，把第三条线压在底下。
+  // 这里在图形稳定后统一重排一次：每块标签先沿**自己的线**滑动（0.5 → 0.27~0.73），
+  // 还躲不开再往法线方向让一点点（最多让到「刚好贴着线的一侧」，即 offset = 标签半宽 + 3），
+  // 优先级 叠标签 > 压节点 > 压别的线，位移越小越优先；
+  // 都躲不开就老实在线上（宁可压一点，也不许标签飘离自己那条线 —— 脱离线比重叠更难读）。
+  // 🔴 法线偏移**必须封顶**：早先允许 ±34px，屏幕上就是标签飘在半空（用户 2026-12-03 反馈）。
+  //    现在最远只到「框边贴着线 + 3px」，超过就退回线上。
+  // 🔴 位置统一用 X6 的 {distance, offset}：distance 是路径长度比例（0~1），offset 是法线方向像素，
+  //    缩放/平移都不用重算，节点一动重排一次即可。
+  // 🔴 空间用桶网格（32px）：116 个标签的图也只查自己框覆盖的那几格，不做 O(n²)。
+  var DECL_CELL = 32;
+  // 候选顺序 = 位移从小到大；沿自己那条线滑动是主力手段（标签始终压在自己的线上）
+  var DECL_TS = [0.5, 0.46, 0.54, 0.42, 0.58, 0.38, 0.62, 0.34, 0.66, 0.30, 0.70, 0.27, 0.73];
+  // 法线方向最多挪多少：只允许「刚好贴着线的一侧」，再远在屏幕上就是标签飘走了
+  var DECL_OFF_MAX = 26;
+
+  // 某个位置的法线方向 & 标签沿法线的半边长。
+  // e = 标签框在法线上的投影半径：横线只要挪 h/2 就贴上了，竖线要挪 w/2（宽标签就是 70px+，太远）
+  function declOffs(it, k) {
+    var a = it.pts[Math.max(0, k - 1)], b = it.pts[Math.min(it.pts.length - 1, k + 1)];
+    var tx = b.x - a.x, ty = b.y - a.y, tl = Math.hypot(tx, ty) || 1;
+    var nx = -ty / tl, ny = tx / tl;
+    var e = (Math.abs(nx) * it.w + Math.abs(ny) * it.h) / 2;
+    var s = e + 3;
+    // 中间那档（挪半个半边长）标签仍有一半压在线上，看着还是「贴着自己的线」，但足够躲开压到别的线
+    var half = e * 0.6;
+    // 🔴 再远就成「飘走」了：挪不过去宁可在线上，也不许脱离
+    if (s > DECL_OFF_MAX) return [0, half, -half];
+    return [0, half, -half, s, -s];
+  }
+
+  function _mmCellVisible(cell) {
+    try {
+      if (typeof cell.getVisible === 'function') return cell.getVisible() !== false;
+      return cell.visible !== false;
+    } catch (_) { return true; }
+  }
+
+  // 标签实测框（图坐标）：文字 bbox 再按 X6 的 bg 参数外扩 3/2px
+  function _mmLabelRect(graph, el) {
+    var r = el.getBoundingClientRect();
+    if (!r || !r.width) return null;
+    var p1 = graph.clientToLocal({ x: r.left, y: r.top });
+    var p2 = graph.clientToLocal({ x: r.right, y: r.bottom });
+    return { x: p1.x - 3, y: p1.y - 2, w: (p2.x - p1.x) + 6, h: (p2.y - p1.y) + 4 };
+  }
+
+  function labelDeclutter(graph) {
+    if (!graph || !graph.getEdges) return 0;
+    window._mmDeclutterBad = [];
+    var items = [], nodeBoxes = [], placed = [], grid = {};
+    try {
+      graph.getNodes().forEach(function (n) {
+        if (!_mmCellVisible(n)) return;
+        var b = n.getBBox();
+        if (!b.width) return;
+        nodeBoxes.push({ x: b.x - 2, y: b.y - 2, w: b.width + 4, h: b.height + 4 });
+      });
+      graph.getEdges().forEach(function (e) {
+        var d = e.getData() || {};
+        if (!d.label || !_mmCellVisible(e)) return;
+        var v = null;
+        try { v = graph.findViewByCell(e); } catch (_) {}
+        if (!v || !v.container) return;
+        var path = v.container.querySelector('path');
+        var tel = v.container.querySelector('text');
+        if (!path || !tel || !path.getPointAtLength) return;
+        var L = path.getTotalLength();
+        if (!(L > 36)) return;
+        var box = _mmLabelRect(graph, tel);
+        if (!box || !(box.w > 8)) return;
+        // 采样自己的线：一半给候选点定位置，一半给「别人」当占位障碍
+        var n = Math.max(8, Math.min(150, Math.ceil(L / 12)));
+        var pts = [];
+        for (var i = 0; i <= n; i++) pts.push(path.getPointAtLength(L * i / n));
+        items.push({ e: e, text: d.label, L: L, pts: pts, w: box.w, h: box.h, box: box, idx: items.length });
+      });
+    } catch (_) { return 0; }
+    if (!items.length) return 0;
+
+    // 校准：先按「标签当前的实际位置」算一遍模型框，差值加到后续所有候选上
+    items.forEach(function (it) {
+      var t0 = 0.5, o0 = 0, pos = null;
+      try { var l0 = it.e.getLabels()[0]; pos = l0 && l0.position; } catch (_) {}
+      if (typeof pos === 'number') t0 = pos;
+      else if (pos && typeof pos === 'object') {
+        if (typeof pos.distance === 'number') t0 = pos.distance;
+        if (typeof pos.offset === 'number') o0 = pos.offset;
+      }
+      // 🔴 校准量按边缓存：它只跟字体度量有关，跟位置无关。
+      //    每轮都拿"当前位置"重算的话，标签挪过之后再算会带进一点误差 → 反复重排会自己漂。
+      if (it.e.__mmLabDelta) {
+        it.dx = it.e.__mmLabDelta.dx;
+        it.dy = it.e.__mmLabDelta.dy;
+      } else {
+        var pb = candBox(it, Math.max(0, Math.min(1, t0)), o0);
+        it.dx = it.box.x - pb.x;
+        it.dy = it.box.y - pb.y;
+        try { it.e.__mmLabDelta = { dx: it.dx, dy: it.dy }; } catch (_) {}
+      }
+    });
+
+    items.forEach(function (it) {
+      for (var i = 0; i < it.pts.length; i++) {
+        var p = it.pts[i];
+        var key = Math.floor(p.x / DECL_CELL) + ',' + Math.floor(p.y / DECL_CELL);
+        if (!grid[key]) grid[key] = [];
+        grid[key].push({ x: p.x, y: p.y, src: it.idx });
+      }
+    });
+
+    function pathHits(b, src) {
+      var c = 0;
+      var i0 = Math.floor(b.x / DECL_CELL), i1 = Math.floor((b.x + b.w) / DECL_CELL);
+      var j0 = Math.floor(b.y / DECL_CELL), j1 = Math.floor((b.y + b.h) / DECL_CELL);
+      for (var i = i0; i <= i1; i++) {
+        for (var j = j0; j <= j1; j++) {
+          var arr = grid[i + ',' + j];
+          if (!arr) continue;
+          for (var k = 0; k < arr.length; k++) {
+            var p = arr[k];
+            if (p.src === src) continue;
+            if (p.x > b.x + 1 && p.x < b.x + b.w - 1 && p.y > b.y + 1 && p.y < b.y + b.h - 1) c++;
+          }
+        }
+      }
+      return c;
+    }
+    function nodeHits(b) {
+      var c = 0;
+      for (var i = 0; i < nodeBoxes.length; i++) if (rectHit(b, nodeBoxes[i])) c++;
+      return c;
+    }
+    function labHits(b) {
+      var c = 0, pad = { x: b.x - 3, y: b.y - 3, w: b.w + 6, h: b.h + 6 };
+      for (var i = 0; i < placed.length; i++) if (rectHit(pad, placed[i])) c++;
+      return c;
+    }
+    // 候选框：沿路径取 t 处的点 + 法线平移 o 像素（正值方向与 X6 offset 一致，实测在线下方）
+    function candBox(it, t, o) {
+      var k = Math.round(t * (it.pts.length - 1));
+      var p = it.pts[k];
+      var a = it.pts[Math.max(0, k - 1)], b = it.pts[Math.min(it.pts.length - 1, k + 1)];
+      var tx = b.x - a.x, ty = b.y - a.y, tl = Math.hypot(tx, ty) || 1;
+      var cx = p.x + (-ty / tl) * o, cy = p.y + (tx / tl) * o;
+      // dx/dy：用「当前 DOM 框 vs 模型预测框」的差做校准（字体度量/锚点总差几个像素，
+      // 不校准的话 1-8px 的叠边判不出来，最后两块标签还是贴在一起）
+      return { x: cx - it.w / 2 + (it.dx || 0), y: cy - it.h / 2 + (it.dy || 0), w: it.w, h: it.h };
+    }
+
+    // 宽的先放（宽的更难找位置），同宽按建边顺序，保证结果稳定不闪
+    items.sort(function (a, b) { return (b.w - a.w) || (a.idx - b.idx); });
+
+    var moved = 0;
+    items.forEach(function (it) {
+      var cands = [];
+      for (var ti = 0; ti < DECL_TS.length; ti++) {
+        var t = DECL_TS[ti];
+        var d = t * it.L;
+        // 别贴到端点/箭头上；标签比线还长的时候放宽到中点（否则一个候选都没有）
+        var need = Math.min(it.w / 2 + 8, it.L / 2);
+        if (d < need || it.L - d < need) continue;
+        if (Math.abs(t - 0.5) * it.L > 220) continue;                 // 移太远就不像这条边的标签了
+        var k = Math.round(t * (it.pts.length - 1));
+        var offs = declOffs(it, k);
+        for (var oi = 0; oi < offs.length; oi++) {
+          var o = offs[oi];
+          cands.push({ t: t, o: o, cost: Math.abs(t - 0.5) * it.L * 0.6 + Math.abs(o) });
+        }
+      }
+      cands.sort(function (a, b) { return a.cost - b.cost; });
+      var best = null, bestScore = 1e9;
+      for (var ci = 0; ci < cands.length; ci++) {
+        var c = cands[ci];
+        var b = candBox(it, c.t, c.o);
+        var hard = labHits(b) * 1000 + nodeHits(b) * 800 + Math.min(8, pathHits(b, it.idx)) * 70;
+        var score = hard + c.cost * 0.35;
+        if (score < bestScore) { bestScore = score; best = { t: c.t, o: c.o, box: b }; }
+        if (hard === 0) break; // 按位移排序，第一个干净的即最优
+      }
+      if (bestScore >= 1000) {
+        // 真躲不开了（线太短/四周全被占）：留给探针统计，不静默
+        try {
+          (window._mmDeclutterBad || (window._mmDeclutterBad = [])).push({
+            text: it.text, L: Math.round(it.L), w: Math.round(it.w), score: Math.round(bestScore)
+          });
+        } catch (_) {}
+      }
+      var cur = null;
+      try { cur = it.e.getLabels(); } catch (_) {}
+      if (!cur || !cur.length) { placed.push(it.box); return; }
+      // 🔴 必须复制一份再 setLabels：getLabels() 返回的是内部数组，原地改 position 再传回去，
+      //    X6 认为「还是同一个对象」直接跳过更新 —— 标签位置只写进了 model，DOM 一动不动。
+      function put(pos) {
+        var copy = null;
+        try { copy = JSON.parse(JSON.stringify(cur)); } catch (_) {}
+        if (!copy || !copy.length) return false;
+        copy[0].position = pos;
+        it.e.setLabels(copy);
+        return true;
+      }
+      if (best && (best.t !== 0.5 || best.o !== 0)) {
+        try { if (put({ distance: best.t, offset: best.o })) moved++; } catch (_) {}
+        placed.push(best.box);
+      } else {
+        // 之前挪过、现在不需要了 → 收回默认位置（否则改完图标签越飘越远）
+        try {
+          var pos = cur[0].position;
+          var back = null;
+          if (pos && typeof pos === 'object' && pos.distance !== 0.5) {
+            if (put(0.5)) { moved++; back = candBox(it, 0.5, 0); }
+          }
+          placed.push(back || it.box);
+        } catch (_) { placed.push(it.box); }
+      }
+    });
+    return moved;
+  }
+
+  window._mmDeclutterLabels = labelDeclutter; // 探针用
+  window._mmRouteEdge = routeEdge; // 探针用
+
+  X6.Graph.registerConnector('cubic-avoid', function (sourcePoint, targetPoint, routePoints, options, view) {
+    try {
+      var args = (options && options.args) ? options.args : (options || {});
+      var g = view && view.graph, ec = view && view.cell;
+      var boxes = [], labBoxes = [], lab = args.label || '', sBox = null, tBox = null;
+      if (g && ec && ec.isEdge && ec.isEdge()) {
+        var sc = ec.getSourceCell(), tc = ec.getTargetCell();
+        g.getNodes().forEach(function (n) {
+          var bb = n.getBBox();
+          var bx = { x: bb.x - PAD, y: bb.y - PAD, w: bb.width + PAD * 2, h: bb.height + PAD * 2 };
+          labBoxes.push(bx);
+          if (n !== sc && n !== tc) boxes.push(bx);
+          else if (bb.width) {
+            var raw = { x: bb.x, y: bb.y, w: bb.width, h: bb.height };
+            if (n === sc) sBox = raw; else tBox = raw;
+          }
+        });
+        if (!lab && ec.getLabels) {
+          var l0 = ec.getLabels()[0];
+          lab = (l0 && l0.attrs && l0.attrs.label && l0.attrs.label.text) || '';
+        }
+      } else {
+        boxes = args.boxes || [];
+        labBoxes = args.labBoxes || boxes;
+      }
+      // 反向双边（A→B 与 B→A）：两条线默认完全重合，连标签都叠成一团。
+      // 给其中一条固定外弓 ±16px（符号按 id 定，稳定不闪），成对出现时就自然分成上下两条。
+      var bias = args.bias || 0; // 建图时按数据算好的（两侧都能拿到，不靠建边先后）
+      if (!bias && g && ec && ec.isEdge && ec.isEdge()) {
+        var sid = ec.getSourceCellId(), tid = ec.getTargetCellId();
+        if (sid && tid) {
+          var twin = null;
+          try {
+            g.getEdges().some(function (x) {
+              if (x === ec) return false;
+              if (x.getSourceCellId() === tid && x.getTargetCellId() === sid) { twin = x; return true; }
+              return false;
+            });
+          } catch (_) {}
+          if (twin) bias = (String(ec.id) < String(twin.id) ? 1 : -1) * 26;
+        }
+      }
+      // 端点不用 X6 给的 boundary 点（它会切到角落上），自己按「朝向对方的边」重算
+      var sp = sourcePoint, tp = targetPoint;
+      if (sBox && tBox) {
+        sp = sidePoint(sBox, pickSide(sBox, tBox));
+        tp = sidePoint(tBox, pickSide(tBox, sBox));
+      }
+      return routeEdge(sp, tp, boxes, lab, labBoxes, sBox, tBox, bias);
+    } catch (_) {
+      var cx = (sourcePoint.x + targetPoint.x) / 2;
+      return 'M ' + sourcePoint.x + ' ' + sourcePoint.y + ' C ' + cx + ' ' + sourcePoint.y + ', ' + cx + ' ' + targetPoint.y + ', ' + targetPoint.x + ' ' + targetPoint.y;
+    }
+  }, true);
+})();
+
 // ── 注入选择框样式：去掉 X6 默认的黄色边框 + 白色半透明填充（"白色荧光"）──
 // 只保留细蓝色虚线边框，干净清爽
 (function () {
@@ -76,6 +668,23 @@ var _mmSaveTimer = null;
 var _mmDirty = false;
 var _mmViewActive = false; // 思维导图视图是否当前激活
 var _mmSilentApply = false;  // 静默模式：AI 改图/撤销重做增量更新时 true，事件监听忽略脏标记
+var _mmDeclutterTimer = null;
+
+// 边标签防重叠：图形稳定后统一重排（拖动/布局/增删边/改标签都会触发，防抖即可）
+// 只在图坐标里算位置，缩放平移不用管；布局期间不跑，避免跟着节点一路抖。
+function mmScheduleLabelDeclutter(delay) {
+  if (_mmDeclutterTimer) clearTimeout(_mmDeclutterTimer);
+  var d = (delay == null ? 180 : delay);
+  // 大图（几百条边）重排一次要 100ms+：拖动过程中绝不跑，等真的停下来
+  try { if (_mmGraph && _mmGraph.getEdges().length > 90 && d < 500) d = 500; } catch (_) {}
+  _mmDeclutterTimer = setTimeout(function () {
+    _mmDeclutterTimer = null;
+    if (!_mmGraph) return;
+    try {
+      if (typeof window._mmDeclutterLabels === 'function') window._mmDeclutterLabels(_mmGraph);
+    } catch (_) {}
+  }, d);
+}
 
 // ── 节点类型样式 ──
 var MM_TYPES = {
@@ -86,9 +695,9 @@ var MM_TYPES = {
 };
 
 // ── 连线样式（router）字典 ──
-// cubic = 思维导图标准 S 曲线（cubic-horizontal），XMind/MindNode 同款，控制点水平延伸不穿框
+// cubic = 思维导图 S 曲线（cubic-avoid：先按 S 曲线画，撞到节点/标签就自动绕到外侧）
 var MM_ROUTERS = {
-  cubic:     { name: 'S曲线(推荐)', router: null,                                  connector: { name: 'cubic-horizontal' } },
+  cubic:     { name: 'S曲线(自动避让)', router: null,                              connector: { name: 'cubic-avoid' } },
   rounded:   { name: '圆角直线',   router: null,                                  connector: { name: 'rounded', args: { radius: 8 } } },
   manhattan: { name: '正交圆角',   router: { name: 'manhattan', args: { padding: 8 } }, connector: { name: 'rounded', args: { radius: 6 } } },
   normal:    { name: '直线',       router: null,                                  connector: { name: 'normal' } },
@@ -124,9 +733,22 @@ var MM_FONT = 13, MM_LINE_H = 19, MM_PAD_Y = 10, MM_NODE_W = 200;
 // ── 文本换行（16字/行，最多4行）──
 function mmWrap(t) {
   t = String(t || '').replace(/[\r\n\t]+/g, ' ');
-  var ls = [];
-  for (var i = 0; i < t.length && ls.length < 4; i += 16) ls.push(t.substring(i, i + 16));
-  if (t.length > 64) ls[3] = ls[3].substring(0, 15) + '…';
+  // 按真实字宽折行：节点宽 MM_NODE_W(200) 减左右内边距 8*2 = 184 可用；
+  // 13px 中文约 13px/字、ASCII 约 7px/字。旧版写死每行 16 字 → 208px，必然横向溢出节点框。
+  var MAXW = 184, MAXL = 4, ls = [], cur = '', cw = 0;
+  for (var i = 0; i < t.length; i++) {
+    var ch = t.charAt(i);
+    var w = ch.charCodeAt(0) > 255 ? 13 : 7;
+    if (cw + w > MAXW) {
+      if (ls.length === MAXL - 1) {          // 已到第 4 行还塞不下 → 末字换省略号收尾
+        ls.push(cur.slice(0, Math.max(0, cur.length - 1)) + '…');
+        return ls;
+      }
+      ls.push(cur); cur = ''; cw = 0;
+    }
+    cur += ch; cw += w;
+  }
+  if (cur) ls.push(cur);
   return ls.length ? ls : [' '];
 }
 
@@ -511,10 +1133,9 @@ function _mmAddEdgeToGraph(graph, e) {
   };
   if (rCfg.router) edgeSpec.router = rCfg.router;
   if (rCfg.connector) edgeSpec.connector = rCfg.connector;
-  // 自动选边界最近点 + 曼哈顿路由避障
-  edgeSpec.connectionPoint = 'boundary';
+  // 端点用边界最近点；不再挂 manhattan —— 它只影响端点方向，而 connector 会丢弃它的路由点
+  edgeSpec.connectionPoint = 'mmSide';
   edgeSpec.anchor = 'center';
-  if (!edgeSpec.router) edgeSpec.router = { name: 'manhattan', args: { padding: 12 } };
   try { graph.addEdge(edgeSpec); } catch (_) {}
 }
 
@@ -560,7 +1181,23 @@ function _mmSyncEdgeCell(edgeCell, e) {
         edgeCell.setRouter({ name: 'normal' });
       }
       if (rCfg.connector) {
-        edgeCell.setConnector(rCfg.connector);
+        // 同步时要保留「反向双边」的 ±16 外弓（这里直接 setConnector(rCfg.connector) 会把 args 冲掉，
+        // 结果只有后渲染的那条有弓，两条线还是一上一下不对称）
+        var bias = 0;
+        try {
+          var sid = edgeCell.getSourceCellId(), tid = edgeCell.getTargetCellId();
+          if (_mmGraph && sid && tid) {
+            _mmGraph.getEdges().some(function (x) {
+              if (x === edgeCell) return false;
+              if (x.getSourceCellId() === tid && x.getTargetCellId() === sid) {
+                bias = (String(edgeCell.id) < String(x.id) ? 1 : -1) * 26;
+                return true;
+              }
+              return false;
+            });
+          }
+        } catch (_) {}
+        edgeCell.setConnector(bias ? { name: rCfg.connector.name, args: { bias: bias } } : rCfg.connector);
       } else {
         edgeCell.setConnector({ name: 'normal' });
       }
@@ -586,6 +1223,7 @@ function _mmSyncEdgeCell(edgeCell, e) {
         edgeCell.setLabels([]);
       }
     } catch (_) {}
+    mmScheduleLabelDeclutter(160);
   } catch (_) {}
 }
 
@@ -1089,6 +1727,7 @@ function mmAutoLayout() {
     _mmLayoutDagre(cfg.dir);
   }
   mmZoomToFit();
+  mmScheduleLabelDeclutter(160);
   mmMarkDirty();
 }
 
@@ -2076,10 +2715,9 @@ function buildMindMapX6(container, mmdata, editable, skipFit) {
       // connecting 始终设置（不管是否编辑模式），通过 interacting.magnetConnectable 控制是否可连线
       connecting: {
         allowNode: true, allowPort: true, allowBlank: false, allowMulti: false, allowLoop: false,
-        connectionPoint: 'boundary',
+        connectionPoint: 'mmSide',
         anchor: 'center',
         connector: (MM_ROUTERS[_mmRouterKey] || MM_ROUTERS.rounded).connector,
-        router: { name: 'manhattan', args: { padding: 12 } },
         createEdge: function () {
           var rCfg = MM_ROUTERS[_mmRouterKey] || MM_ROUTERS.rounded;
           var spec = {
@@ -2178,13 +2816,30 @@ function buildMindMapX6(container, mmdata, editable, skipFit) {
         data: { id: e.id, label: e.label || '', style: e.style || 'solid', router: rKey || null, color: e.color || null, dash: dashMode, bidir: !!e.bidir }
       };
       if (rCfg.router) edgeSpec.router = rCfg.router;
-      if (rCfg.connector) edgeSpec.connector = rCfg.connector;
-      // 自动选节点边界最近点，不穿框
-      edgeSpec.connectionPoint = 'boundary';
-      // 曼哈顿路由自动绕开障碍节点
-      if (!edgeSpec.router) edgeSpec.router = { name: 'manhattan', args: { padding: 12 } };
+      if (rCfg.connector) {
+        // 反向双边（A→B 与 B→A）：给固定外弓 ±16px，让两条线分成上下两条，
+        // 否则它们完全重合，两个标签也必然叠在一起。符号按 id 定，稳定不闪。
+        var bias = 0;
+        for (var ei = 0; ei < rawEdges.length; ei++) {
+          var oe = rawEdges[ei];
+          if (oe === e || !oe.source || !oe.target) continue;
+          if (oe.source === e.target && oe.target === e.source) {
+            bias = (String(e.id) < String(oe.id) ? 1 : -1) * 26;
+            break;
+          }
+        }
+        edgeSpec.connector = bias ? { name: rCfg.connector.name, args: { bias: bias } } : rCfg.connector;
+      }
+      // 端点取节点边界最近点；避障交给 connector（cubic-avoid），不挂 manhattan
+      edgeSpec.connectionPoint = 'mmSide';
       graph.addEdge(edgeSpec);
     });
+
+    // 边标签防重叠：先同步排一次（首帧就是排好的，不会先画再跳），
+    // 晚到的布局/AI 同步由下面的定时器和 node:change:position 兜住
+    try { if (typeof window._mmDeclutterLabels === 'function') window._mmDeclutterLabels(graph); } catch (_) {}
+    mmScheduleLabelDeclutter(90);
+    setTimeout(function () { mmScheduleLabelDeclutter(0); }, 480);
 
     graph.on('scale', function () {
       var lbl = document.getElementById('mmZoomLabel');
@@ -2285,6 +2940,7 @@ function buildMindMapX6(container, mmdata, editable, skipFit) {
       clearTimeout(resizeDebounce);
       resizeDebounce = setTimeout(function () {
         requestAnimationFrame(syncCanvasSize);
+        mmScheduleLabelDeclutter(320); // 面板从隐藏变可见时要补排一次
       }, 30);
     }
     // 面板拖拽过程中同步
@@ -2352,18 +3008,21 @@ function buildMindMapX6(container, mmdata, editable, skipFit) {
     // ── 全局改动事件监听：触发保存纳入撤销栈 ──
     // immediate=true 走 150ms 短防抖，确保用户按 Ctrl+Z 时已持久化
     // 节点拖动结束：立即保存（最核心的撤销场景）
+    // 任何位置变化（自动布局、AI 改图、拖动）都重排标签：有的布局路径不走 node:moved
+    graph.on('node:change:position', function () { mmScheduleLabelDeclutter(300); });
     graph.on('node:moved', function () {
       if (_mmEditable) {
         // 用户自定义过节点位置 → 之后 AI 改图改回局部排版
         if (!_mmUserMoved) _mmUserMoved = true;
         mmMarkDirty(true);
       }
+      mmScheduleLabelDeclutter(260); // 线跟着节点变，标签也要重新找位置
     });
     // 连线建立/断开：立即保存
     graph.on('edge:connected', function () { if (_mmEditable) mmMarkDirty(true); });
     // 节点/边增删：立即保存
-    graph.on('cell:added', function () { if (_mmEditable) mmMarkDirty(true); });
-    graph.on('cell:removed', function () { if (_mmEditable) mmMarkDirty(true); });
+    graph.on('cell:added', function () { if (_mmEditable) mmMarkDirty(true); mmScheduleLabelDeclutter(200); });
+    graph.on('cell:removed', function () { if (_mmEditable) mmMarkDirty(true); mmScheduleLabelDeclutter(200); });
     // 边的 target/source 改变（重新连线）：立即保存
     graph.on('edge:change:target', function () { if (_mmEditable) mmMarkDirty(true); });
     graph.on('edge:change:source', function () { if (_mmEditable) mmMarkDirty(true); });
@@ -2545,6 +3204,7 @@ function buildMindMapX6(container, mmdata, editable, skipFit) {
         if (_mmTouch.dragCell) {
           mmMarkDirty();
           mmToast('节点已移动');
+          mmScheduleLabelDeclutter(200); // 移动端拖动不触发 node:moved，这里补一次
         }
         _mmTouch = null;
         return;
@@ -3012,8 +3672,7 @@ function mmAddChildNode(parentCell) {
   };
   if (rCfg.router) edgeSpec.router = rCfg.router;
   if (rCfg.connector) edgeSpec.connector = rCfg.connector;
-  edgeSpec.connectionPoint = 'boundary';
-  if (!edgeSpec.router) edgeSpec.router = { name: 'manhattan', args: { padding: 12 } };
+  edgeSpec.connectionPoint = 'mmSide';
   _mmGraph.addEdge(edgeSpec);
   // 自动排列父节点的子树（新节点会放到合适位置）
   try { mmLayoutSubtree(parentCell, true); } catch (_) {}

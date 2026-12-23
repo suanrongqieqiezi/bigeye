@@ -54,6 +54,32 @@ AUTHORITY_MULTI_SOURCE = 3      # 多源印证：≥3 个独立来源说同样�
 AUTHORITY_MULTI_VERIFY = 3      # 多次验证：被反思回路反复确认 ≥3 次没被推翻
 
 
+def _looks_like_domain_term(name: str) -> bool:
+    """实体名是否像个「领域词」，而不是我代码里的标识符或临时变量。
+
+    2026-11-14 实测：整个 memory_entities 表 1,134 条全是 type='tech'，
+    高频是 dag 94 / pending 80 / transition 64 / invalid 57，
+    本次新增里还有 pack_ota_（词尾带下划线）、mtime、legacy。
+    于是「自检盲区」——本该回答「我还缺什么领域认知」——报出来的是
+    「get_task_dag 被提了 7 次」。
+
+    判据：含汉字 / 含数字（16387、908K）/ 含下划线且不是词尾
+         / 含大写（OTA、VM_LEN）/ 否则长度 ≥ 10 的纯小写词。
+    全小写短词一律当噪声：它们几乎都是 Python 内置或局部变量。
+    """
+    if not name:
+        return False
+    if any('\u4e00' <= ch <= '\u9fff' for ch in name):
+        return True
+    if any(ch.isdigit() for ch in name):
+        return True
+    if "_" in name:
+        return len(name) >= 5 and not name.endswith("_")
+    if any(ch.isupper() for ch in name):
+        return True
+    return len(name) >= 10
+
+
 class ReflectionLoop:
     """CMN P4 反思回路。
 
@@ -67,23 +93,33 @@ class ReflectionLoop:
     def __init__(self, db_path=None, llm_call_fn=None):
         self.db_path = db_path or _get_db_path()
         self.llm_call_fn = llm_call_fn  # 可选：LLM 调用函数 (prompt, user) -> str
+        # 整场整理的硬截止（epoch 秒，0 = 不限）。
+        # 2026-11-14：以前 max_minutes 只在「项与项之间」检查，
+        # 而单项就能跑 662s（连接知识层）/ 3291s（观察整合）⇒ 上限形同虚设。
+        # 现在由 mind_network 在起跑时设好，各步长循环自己查。
+        self.deadline = 0
         self._import_stores()
 
     def _import_stores(self):
-        """懒加载 stores。"""
+        """懒加载 stores。
+
+        🔴 2026-11-10：原来三个 store 都不传 db_path，用的是默认线上库 ——
+           即 `ReflectionLoop(db_path=<别的库>)` 只是"自查路径"变了，
+           真正读写还落在 data/chat.db。测试/复盘实例会静默写生产库。
+        """
         try:
             from memory.fragment_store import FragmentStore
-            self.fragment_store = FragmentStore()
+            self.fragment_store = FragmentStore(db_path=self.db_path)
         except Exception:
             self.fragment_store = None
         try:
             from memory.relation_store import RelationStore
-            self.relation_store = RelationStore()
+            self.relation_store = RelationStore(db_path=self.db_path)
         except Exception:
             self.relation_store = None
         try:
             from memory.entity_store import EntityStore
-            self.entity_store = EntityStore()
+            self.entity_store = EntityStore(db_path=self.db_path)
         except Exception:
             self.entity_store = None
 
@@ -179,10 +215,16 @@ class ReflectionLoop:
     def build_weak_associations(self) -> int:
         """扫描孤立晶体，用 embedding 相似度建 weak_assoc 边。
 
-        策略：取最近 N 个孤立晶体，两两算相似度，高于阈值的建 weak_assoc 边。
+        策略：取最近 N 个孤立晶体，两两算相似度，高于阈值的按相似度
+        从高到低建边。
+
+        2026-11-14：旧版是「边算边建、凑够 20 条就停」，而外层 i 从 0 开始
+        ⇒ 20 条边全压在 rows[0] 一个节点上（实测 20 条全部挂在 #15966 上），
+        网络看着是接上了，其实只是给一个节点插了 20 根辐条。
+        现在先算完 435 对、排序、再建；并限制单节点最多 3 条边，
+        让 20 条边铺开到至少 7 个节点上。
         """
         import sqlite3
-        from memory.embedder import embed
 
         # 找孤立晶体
         isolated = self.relation_store.find_isolated_fragments(limit=30)
@@ -213,38 +255,45 @@ class ReflectionLoop:
             except Exception:
                 embs[r["id"]] = []
 
-        # 两两算相似度
-        count = 0
-        created_pairs = set()
+        # 全量两两算，先收集再排序（30 个节点最多 435 对，成本可忽略）
+        cand = []
         for i in range(len(rows)):
             for j in range(i + 1, len(rows)):
-                if count >= WEAK_ASSOC_MAX_PER_RUN:
-                    break
                 a, b = rows[i], rows[j]
-                pair_key = (min(a["id"], b["id"]), max(a["id"], b["id"]))
-                if pair_key in created_pairs:
-                    continue
-
                 sim = _cosine(embs.get(a["id"], []), embs.get(b["id"], []))
                 if sim >= WEAK_ASSOC_THRESHOLD:
-                    # 建 weak_assoc 边（subject_id 用 a，object_id 用 b）
-                    reason = f"embedding 相似度 {sim:.3f}"
-                    try:
-                        self.relation_store.add(
-                            subject_id=a["id"],
-                            predicate="similar_to",
-                            object_id=b["id"],
-                            edge_type="weak_assoc",
-                            confidence=WEAK_ASSOC_CONFIDENCE,
-                            source_fragment_id=a["id"],
-                            reason=reason,
-                        )
-                        created_pairs.add(pair_key)
-                        count += 1
-                    except Exception:
-                        pass
-            if count >= WEAK_ASSOC_MAX_PER_RUN:
+                    cand.append((sim, a["id"], b["id"]))
+        if not cand:
+            return 0
+        cand.sort(key=lambda x: -x[0])
+
+        # 单节点最多 3 条边：避免把一个节点插成刺猬，边数好看但没有结构
+        deg = {}
+        picked = []
+        for sim, aid, bid in cand:
+            if deg.get(aid, 0) >= 3 or deg.get(bid, 0) >= 3:
+                continue
+            picked.append((sim, aid, bid))
+            deg[aid] = deg.get(aid, 0) + 1
+            deg[bid] = deg.get(bid, 0) + 1
+            if len(picked) >= WEAK_ASSOC_MAX_PER_RUN:
                 break
+
+        count = 0
+        for sim, aid, bid in picked:
+            try:
+                self.relation_store.add(
+                    subject_id=aid,
+                    predicate="similar_to",
+                    object_id=bid,
+                    edge_type="weak_assoc",
+                    confidence=WEAK_ASSOC_CONFIDENCE,
+                    source_fragment_id=aid,
+                    reason=f"embedding 相似度 {sim:.3f}",
+                )
+                count += 1
+            except Exception as e:
+                print(f"[reflection] weak_assoc {aid}~{bid} 写入失败: {e}")
         return count
 
     # ── 职责2：涌现元晶 ────────────────────────────────
@@ -303,9 +352,19 @@ class ReflectionLoop:
             for comp in components[:META_CRYSTAL_MAX_PER_RUN]:
                 placeholders = ",".join("?" * len(comp))
                 rows = conn.execute(
-                    f"SELECT id, text, embedding FROM memory_fragments WHERE id IN ({placeholders})",
+                    f"SELECT id, text, embedding, crystal_parent_id FROM memory_fragments WHERE id IN ({placeholders})",
                     comp
                 ).fetchall()
+                if len(rows) < META_CRYSTAL_MIN_GROUP:
+                    continue
+
+                # 🔴 2026-11-10：同一簇每轮都会再"涌现"一次，没有任何去重。
+                #    实测 raw_source 1242/1320/1319/1259 分别生了 105/92/90/78 条元晶
+                #    （369 条里 365 条就是这 4 簇的反复同义改写）。
+                #    但这些簇会继续长新碎片 —— 「整簇已提炼过就永久跳过」会把新料
+                #    也饿死（实测连续 3 轮全 0）。所以按**未提炼的子条数**判断：
+                #    只对还没归属的碎片提炼，够 MIN_GROUP 才动手。
+                rows = [r for r in rows if not (r["crystal_parent_id"] or "").strip()]
                 if len(rows) < META_CRYSTAL_MIN_GROUP:
                     continue
 
@@ -443,9 +502,14 @@ class ReflectionLoop:
                        AND (f.source='deep' OR f.importance >= 7)
                        AND f.text LIKE '%' || e.name || '%'
                    )
-                   ORDER BY e.mention_count DESC LIMIT 20"""
+                   ORDER BY e.mention_count DESC LIMIT 80"""
             ).fetchall()
+            kept = 0
             for r in rows:
+                # 2026-11-14：实体表 1,134 条全是代码 token，盲区成了
+                # 「get_task_dag 被提了 7 次」。领域词才可能是盲区。
+                if not _looks_like_domain_term(r["name"]):
+                    continue
                 gaps.append({
                     "entity_id": r["id"],
                     "entity_name": r["name"],
@@ -453,6 +517,9 @@ class ReflectionLoop:
                     "mention_count": r["mention_count"],
                     "suggestion": f"实体「{r['name']}」被频繁提及但没有专门的自传晶体",
                 })
+                kept += 1
+                if kept >= 20:
+                    break
             return gaps
         finally:
             conn.close()
@@ -460,12 +527,12 @@ class ReflectionLoop:
     # ── 职责5：提拔权威 ────────────────────────────────
 
     def promote_authority(self) -> int:
-        """满足条件的晶体提拔为权威。
+        """把真正被多源印证的知识晶体提拔为权威。
 
-        三条信号：
-        1. 多源印证：≥3 个独立 source 的晶体说同样的事
-        2. 多次验证：被反思回路反复确认 ≥3 次没被推翻（用 raw_count 近似）
-        3. 文件晶体 authority=1 已在建库时设，这里只处理自传晶体
+        2026-11-10 重写：只保留一条信号 —— 多源印证（≥3 个真实来源说过同一件事），
+        且候选限定在 layer='knowledge' 的知识晶体（ai_knowledge/reflection_rule）。
+        删掉了「raw_count>=3」：这个计数是"被重处理次数"，一天就能刷到三位数，
+        实测把 219 条自我批评叙事批量提成了 ★权威。
         """
         import sqlite3
         count = 0
@@ -478,26 +545,31 @@ class ReflectionLoop:
         try:
             now = time.time()
 
-            # 信号2：多次验证（raw_count >= 3 且 authority=0）
-            rows = conn.execute(
-                """SELECT id, text, raw_count FROM memory_fragments
-                   WHERE node_type='self' AND authority_level=0 AND dirty=1
-                   AND raw_count >= ?""",
-                (AUTHORITY_MULTI_VERIFY,)
-            ).fetchall()
-            for r in rows:
-                if self.fragment_store.promote_to_authority(r["id"]):
-                    count += 1
+            # 🔴 2026-11-10 删掉「raw_count >= 3 就提拔」这条信号。
+            #    raw_count 记的是"这条文本被合并/重处理过几次"，不是"被独立验证过几次"：
+            #    实库 reflection_observation 的 raw_count 高达 31/44/1269（consolidate
+            #    每跑一轮就把同一批 core 再灌一遍），于是 219 条自我批评小作文被
+            #    批量提成 ★权威 —— 而它们只是"我发现自己…"的叙事，不是可执行准则。
+            #    真正的准则有两个来源：source='constraint'（用户纠正的铁律，
+            #    写入即权威）和 source='reflection_rule'（task/reflection 提炼的动作规则）。
 
-            # 信号1：多源印证（同 text 在 ≥3 个不同 source 出现）
-            # 注：dedup 机制下相同 text 会合并 weight，但不同 source 的近似 text 不会
-            # 这里用 entity_ids 共享 + text 相似来近似"多源"
+            # 信号1：多源印证（同一句话在 ≥3 个真实来源里出现过）
+            # 只对知识晶体生效；子查询排除压缩原文/血统这类"同文本副本"来源，
+            # 否则一条原文被时光机存成 compressed_original 就算"多源印证"了。
             multi_source_rows = conn.execute(
                 """SELECT f1.id FROM memory_fragments f1
                    WHERE f1.node_type='self' AND f1.authority_level=0 AND f1.dirty=1
+                   AND f1.layer='knowledge'
+                   AND f1.source IN ('ai_knowledge','reflection_rule')
+                   AND length(f1.text) >= 40
                    AND (
                        SELECT COUNT(DISTINCT f2.source) FROM memory_fragments f2
-                       WHERE f2.dirty=1 AND f2.text LIKE '%' || SUBSTR(f1.text, 1, 20) || '%'
+                       WHERE f2.dirty=1
+                         AND f2.source NOT IN ('compressed_original','lineage',
+                                               'task_template','task_root',
+                                               'task_node_result','task_matter',
+                                               'reflection_observation','reflection_meta')
+                         AND f2.text LIKE '%' || SUBSTR(f1.text, 1, 20) || '%'
                    ) >= ?""",
                 (AUTHORITY_MULTI_SOURCE,)
             ).fetchall()
@@ -512,11 +584,19 @@ class ReflectionLoop:
 
     # ── 职责6：知识晶体关联同主题碎片 ────────────────────
 
-    def link_knowledge_cores(self) -> int:
+    def link_knowledge_cores(self, relink_all: bool = True) -> int:
         """扫描所有 knowledge 层晶体，把同主题的 core 碎片关联过去。
 
         补漏：remember_knowledge 存时会即时关联一次，但之后新存的 core 碎片
         不会自动关联。反思回路定期跑这个补上。
+
+        2026-11-14 两处重写：
+          1. relink_all=True 先把过去写的归属全解绑、按新判据重算。
+             旧版写入条件是 `WHERE crystal_parent_id IS NULL`，只连一次、
+             永不复核 —— 错的归属成了钢印，以后正确的也进不来。
+             判据用 part_of 边认领（story 素材的 cpid 不碰）。
+          2. 项内检查 deadline。旧版在 372 个知识页上跑了 662 秒，
+             而 max_minutes 只在项与项之间看，等于没有上限。
         """
         import sqlite3
         conn = sqlite3.connect(self.db_path, timeout=30)
@@ -525,25 +605,93 @@ class ReflectionLoop:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         try:
+            if relink_all:
+                # 本函数的输出域 = 「crystal_parent_id 指向 knowledge 层的 core」。
+                # 不按台账认领：迁移期台账是空的，旧 cpid 就永远认不出来。
+                # story 素材的 cpid 指向 story，不在此列，不会被误伤。
+                n_old = conn.execute(
+                    """SELECT COUNT(*) FROM memory_fragments
+                        WHERE layer='core' AND COALESCE(crystal_parent_id,'')<>''
+                          AND CAST(crystal_parent_id AS INTEGER) IN
+                              (SELECT id FROM memory_fragments WHERE layer='knowledge')"""
+                ).fetchone()[0]
+                if n_old:
+                    conn.execute(
+                        """UPDATE memory_fragments SET crystal_parent_id=NULL
+                            WHERE layer='core' AND COALESCE(crystal_parent_id,'')<>''
+                              AND CAST(crystal_parent_id AS INTEGER) IN
+                                  (SELECT id FROM memory_fragments WHERE layer='knowledge')""")
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS memory_cpid_ledger ("
+                        "  fid INTEGER PRIMARY KEY, kid INTEGER NOT NULL,"
+                        "  sim REAL, at REAL)")
+                    conn.execute("DELETE FROM memory_cpid_ledger")
+                    conn.commit()
+                    print(f"[reflection] 解绑旧归属 {n_old} 条，按新判据重算")
             rows = conn.execute(
-                """SELECT id, tags FROM memory_fragments
-                   WHERE layer='knowledge' AND dirty=1"""
+                """SELECT id FROM memory_fragments
+                   WHERE layer='knowledge' AND dirty=1
+                   ORDER BY length(text) DESC"""
             ).fetchall()
         finally:
             conn.close()
 
+        # 候选池整轮共用：旧版每个知识页都重解析 15k 条 embedding ⇒ 662 秒
+        self.fragment_store._core_pool_cache = None
+        self.fragment_store._assigned_ids = set()
+
         total = 0
+        done = 0
         for r in rows:
+            if self.deadline and time.time() > self.deadline:
+                print(f"[reflection] 连接知识层触到时间上限，"
+                      f"已处理 {done}/{len(rows)} 本（下次接着跑）")
+                break
             try:
-                linked = self.fragment_store.link_cores_to_knowledge(
-                    r["id"], topic_tag=r["tags"]
-                )
-                total += linked
-            except Exception:
-                pass
+                total += self.fragment_store.link_cores_to_knowledge(r["id"])
+            except Exception as e:
+                print(f"[reflection] link_cores #{r['id']} 失败: {e}")
+            done += 1
         return total
 
     # ── 职责8：叙事沉淀（P6） ──────────────────────────
+
+    # ── 叙事窗口游标（防"最老那屏聚不出簇"把管线永久钉死）──
+    _STORY_CURSOR_KEY = "narrative_window_offset"
+
+    def _get_story_cursor(self) -> int:
+        try:
+            import sqlite3
+            conn = sqlite3.connect(self.db_path, timeout=10)
+            try:
+                row = conn.execute(
+                    "SELECT value FROM meta WHERE key=?", (self._STORY_CURSOR_KEY,)
+                ).fetchone()
+            finally:
+                conn.close()
+            return max(0, int(row[0])) if row and row[0] is not None else 0
+        except Exception:
+            return 0
+
+    def _set_story_cursor(self, offset: int) -> None:
+        try:
+            import sqlite3
+            conn = sqlite3.connect(self.db_path, timeout=10)
+            try:
+                # 2026-11-10：以前 meta 表不存在就静默失败（副本库/新库上实测），
+                # 游标永远读回 0 ⇒ 同一屏反复嚼、翻不了页。这里自建表。
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                conn.execute(
+                    "INSERT INTO meta(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (self._STORY_CURSOR_KEY, str(max(0, int(offset)))),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as e:
+            print(f"[reflection] story cursor 写入失败: {e}")
 
     def narrative_consolidation(self) -> int:
         """把相关碎片整理成连贯故事（P6 叙事记忆层）。
@@ -568,8 +716,16 @@ class ReflectionLoop:
         #    窗口 5000→800：积压大时 ASC 窗口被老碎片占满且 O(n²) 聚类慢；
         #    改为 800 条 + 时间分桶聚类，积压靠「轻量触发」多次消化
         #    8-02 曾因窗口太小饿死新碎片 → 现由触发机制保证窗口常清，不怕饿）
-        cores = self.fragment_store.get_unconsolidated_cores(limit=800)
+        #
+        # 🔴 2026-11-10 实测：这个"窗口常清"的假设已经不成立。
+        #    最老 800 条（2026-08-15~09-26）聚不出任何 ≥0.72 的簇（离线复现 0 个），
+        #    于是每次触发都重读同一段、n 恒为 0，backlog 5407→5413 只涨不降，
+        #    新碎片永远排不到窗口里。⇒ 加翻页游标：0 产出就往后挪一屏。
+        cursor = self._get_story_cursor()
+        cores = self.fragment_store.get_unconsolidated_cores(limit=800, offset=cursor)
         if len(cores) < STORY_MIN_GROUP:
+            # 翻到尾巴了：回到开头，让下一轮重新看（期间可能又有新碎片）
+            self._set_story_cursor(0)
             return 0
 
         # 2. 时间分桶 + 桶内贪心聚类（2026-08-30：原实现全局混窗口聚类，
@@ -614,7 +770,12 @@ class ReflectionLoop:
                 break
 
         if not clusters:
+            # 这一屏没有可成组的内容 → 往后翻一屏，别在原地打转
+            self._set_story_cursor(cursor + 400)
+            print(f"[reflection] story: 本屏 0 簇，游标 {cursor} → {cursor + 400}")
             return 0
+        # 有产出说明这一屏消化动了，下轮从最新的头部重新扫
+        self._set_story_cursor(0)
 
         # 3-7. 每组排序 → 唯一化判断 → LLM 叙事 → 存/更新 story → 归档 → 建链
         count = 0
@@ -804,6 +965,14 @@ class ReflectionLoop:
 
         # 2-4. 逐条处理
         for row in rows:
+            # 2026-11-14：项内检查 deadline。这条循环单条 ~2.5 分钟（一次 LLM），
+            # 30 条实测跑 3291 秒 —— 而 max_minutes 只在项与项之间看，
+            # 04:00 起跑会拖到 05:35，把整场整理拖出夜里。
+            if self.deadline and time.time() > self.deadline:
+                done_n = sum(report.get(k, 0) for k in
+                             ("create", "update", "merge", "contradict", "skipped"))
+                print(f"[reflection] 观察整合触到时间上限，本轮到第 {done_n}/{len(rows)} 条（下次接着跑）")
+                break
             fid = row["id"]
             text = row["text"]
             try:
@@ -833,15 +1002,20 @@ class ReflectionLoop:
 
                 # 4. 执行四动作
                 if action == "create" or (action not in ("update", "merge", "contradict")):
+                    # 🔴 2026-11-10：观察写 core，不再写 knowledge。
+                    # 原来每条「我发现自己…」都落进知识层（importance=7.0），
+                    # 累计 1846 条 / 知识层 82%，把成体系知识晶体的池子淹了，
+                    # 还因为 weight 被合并到 cap 抢走了"常驻权威"名额。
+                    # 观察是碎片（该走语义召回），不是知识晶体。
                     oid = self.fragment_store.add(
                         obs_text,
                         source="reflection_observation",
                         tags=row["tags"] or "",
                         topic_id=row["topic_id"],
-                        importance=7.0,
+                        importance=6.0,
                         epistemic="experience",
                         node_type="self",
-                        layer="knowledge",
+                        layer="core",
                         source_ids=[fid],
                     )
                     if oid:
@@ -1308,10 +1482,12 @@ class ReflectionLoop:
                     lower = m.lower()
                     if lower in self._STOPWORDS:
                         continue
-                    # 至少满足一个技术词特征：含下划线、全大写、或长度>=5
-                    if "_" in m or m.isupper() or len(m) >= 5:
-                        if m not in entities_found:
-                            entities_found.append(m)
+                    # 2026-11-14：以前 pack_ota_ / mtime / legacy 全收进来，
+                    # 实体表清一色代码 token，盲区跟着变成代码词清单。
+                    if not _looks_like_domain_term(m):
+                        continue
+                    if m not in entities_found:
+                        entities_found.append(m)
                     if len(entities_found) >= 5:
                         break
 

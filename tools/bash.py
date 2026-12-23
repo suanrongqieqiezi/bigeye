@@ -207,7 +207,7 @@ def bash(command: str, timeout: int = 120, workdir: str = "", confirm: bool = Fa
     else:
         cwd = getattr(_ws, 'path', None) or BASE_DIR
     if not os.path.isdir(cwd):
-        print(f"[bash] ⚠️ 工作区 cwd 无效，回退项目根: {cwd}（排查 set_workspace 链路）")
+        print(f"[bash] [!] 工作区 cwd 无效，回退项目根: {cwd}（排查 set_workspace 链路）")
         cwd = BASE_DIR
     level, reasons = _check_danger(command)
     if level == 'blocked':

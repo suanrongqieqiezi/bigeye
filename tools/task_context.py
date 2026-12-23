@@ -72,7 +72,7 @@ def _warn_fallback(tid):
         if now - getattr(builtins, "_dayan_ctx_fallback_at", 0.0) < 60:
             return
         builtins._dayan_ctx_fallback_at = now
-        print(f"[task_context] ⚠ 本线程没有任务绑定，回落到全局活跃任务 {str(tid)[:8]}"
+        print(f"[task_context] [!] 本线程没有任务绑定，回落到全局活跃任务 {str(tid)[:8]}"
               f" —— 若是 agent 循环内，说明绑定被 hot_reload 或异常清掉了")
     except Exception:
         pass

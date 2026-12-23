@@ -35,4 +35,16 @@ def list_tools():
     lines.append("")
     lines.append("提示：调用 discover_tools(group_name) 获取折叠工具的完整 schema，")
     lines.append("然后用 execute_advanced_tool(name, args) 执行。")
+
+    # 注册了但既不在常驻、也不在任何分组里的工具，模型**永远调不到**。
+    # 这是"新工具写了却没效果"的头号原因：2026-11-13 实测 memory_catalog 就这样
+    # 消失过一轮 —— 大眼反馈"代码里有、分组里没有"，只能绕路用 crystal_recall。
+    grouped = set(ALWAYS_ON_TOOLS) | set(META_TOOLS) | {
+        n for info in FOLDED_TOOL_GROUPS.values() for n in info["tools"]}
+    orphans = [t["name"] for t in tools if t["name"] not in grouped]
+    if orphans:
+        lines.append("")
+        lines.append("⚠ 未挂分组（注册了但调不到，要加进 registry 的分组或常驻）："
+                     + ", ".join(orphans[:12])
+                     + ("…… 共 %d 个" % len(orphans) if len(orphans) > 12 else ""))
     return "\n".join(lines)

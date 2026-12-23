@@ -12,6 +12,7 @@ import json
 import re
 import time
 import uuid
+from memory.prompts_registry import t as _pt
 
 COARSE_PLANNER_PROMPT = """你是一个任务规划专家。请将用户请求拆分为 3-7 个粗粒度执行步骤（节点），并用 edges 明确指定节点之间的连线关系。
 
@@ -42,6 +43,20 @@ edge_type 说明：
 7. 只输出 JSON，不要额外文字
 """
 
+try:
+    from memory.prompts_registry import register as _reg_pl
+    _reg_pl(
+        "planner.coarse", lambda: COARSE_PLANNER_PROMPT,
+        title="任务拆解 · 粗粒度规划",
+        group="任务规划",
+        desc="用户下达任务后，把需求拆成 3-7 个节点、并指定连线时用的提示词。"
+             "写得好不好，直接决定流程图是不是一堆「分析→执行→收尾」的模板节点。",
+        note="改完下一次建任务时生效（已经在跑的任务图不受影响）。",
+    )
+except Exception:
+    pass
+
+
 
 def coarse_plan(user_request, llm_prompt_fn):
     """Generate initial DAG plan from user request.
@@ -57,7 +72,7 @@ def coarse_plan(user_request, llm_prompt_fn):
     if not llm_prompt_fn:
         return _fallback_plan(user_request)
 
-    response = llm_prompt_fn(COARSE_PLANNER_PROMPT, user_request)
+    response = llm_prompt_fn(_pt("planner.coarse", COARSE_PLANNER_PROMPT), user_request)
     return _parse_plan(response) or _fallback_plan(user_request)
 
 
@@ -81,7 +96,7 @@ def coarse_plan_with_feedback(user_request, llm_prompt_fn, max_retries=3):
         return plan
 
     # 第一次规划
-    response = llm_prompt_fn(COARSE_PLANNER_PROMPT, user_request)
+    response = llm_prompt_fn(_pt("planner.coarse", COARSE_PLANNER_PROMPT), user_request)
     plan = _parse_plan(response) or _fallback_plan(user_request)
 
     # 收集 AI 输出中的节点 ID
@@ -104,7 +119,7 @@ def coarse_plan_with_feedback(user_request, llm_prompt_fn, max_retries=3):
             f"请修正这些错误，重新输出完整的 {len(plan_nodes)} 个节点的 {{nodes, edges}} JSON。"
             f"保持节点内容不变，只修正 edges 的语法问题。只输出 JSON。"
         )
-        response = llm_prompt_fn(COARSE_PLANNER_PROMPT, retry_prompt)
+        response = llm_prompt_fn(_pt("planner.coarse", COARSE_PLANNER_PROMPT), retry_prompt)
         plan = _parse_plan(response) or plan
         ai_node_ids = {n.get("id", "") for n in plan.get("nodes", []) if n.get("id")}
         node_order = [n.get("id", "") for n in plan.get("nodes", []) if n.get("id")]

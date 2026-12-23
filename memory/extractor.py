@@ -12,6 +12,7 @@ Pipeline:
   4. estimate_importance(text) → float(1-10)
 """
 import json
+from memory.prompts_registry import t as _pt
 import os
 import sys
 import time
@@ -133,6 +134,27 @@ confidence 说明：
 - 无关系则输出空数组 []
 - 只输出 JSON，不要额外文字"""
 
+try:
+    from memory.prompts_registry import register as _reg_ex
+    _reg_ex(
+        "extract.entity", lambda: ENTITY_EXTRACTION_PROMPT,
+        title="实体抽取 · 抽什么算实体",
+        group="记忆提炼",
+        desc="把对话/文本抽成命名实体（人名/项目名/概念）时的提示词。它决定记忆网络里"
+             "有哪些节点、粒度多粗：抽太细会碎成一地，抽太粗会糊成一团。",
+        note="改完下一次抽取生效（跟着记忆提炼一起跑）。",
+    )
+    _reg_ex(
+        "extract.relation", lambda: RELATION_EXTRACTION_PROMPT,
+        title="关系抽取 · 实体之间连什么边",
+        group="记忆提炼",
+        desc="给定实体列表，抽它们之间的语义关系（fact/causal/temporal）。"
+             "记忆网络的「边」长什么样就看它。",
+        note="⚠ 这段里有 {entities} 占位符，删了就没法把实体列表喂进去；"
+             "要写别的花括号必须双写成 {{ }}。改完下一次抽取生效。",
+    )
+except Exception:
+    pass
 
 # ── Extraction functions ────────────────────────────
 
@@ -140,7 +162,8 @@ def extract_entities(text: str, config: dict = None) -> list[dict]:
     """Extract entities from text. Returns list of {name, type, aliases}."""
     if not text or len(text) < 10:
         return []
-    response = _llm_call(ENTITY_EXTRACTION_PROMPT, text[:3000], config)
+    response = _llm_call(_pt("extract.entity", ENTITY_EXTRACTION_PROMPT),
+                         text[:3000], config)
     try:
         entities = json.loads(response.strip())
         if isinstance(entities, list):
@@ -165,9 +188,10 @@ def extract_relations(text: str, entity_names: list[str],
         return []
 
     entity_list_str = ", ".join(entity_names)
-    user_prompt = RELATION_EXTRACTION_PROMPT.format(entities=entity_list_str) + "\n\n文本:\n" + text[:3000]
-    response = _llm_call(RELATION_EXTRACTION_PROMPT.format(entities=entity_list_str),
-                         text[:3000], config)
+    # ⚠ 这段提示词在页面上可改，但必须留住 {entities} 占位符（.format 要用）。
+    _rel_sys = _pt("extract.relation", RELATION_EXTRACTION_PROMPT).format(entities=entity_list_str)
+    user_prompt = _rel_sys + "\n\n文本:\n" + text[:3000]
+    response = _llm_call(_rel_sys, text[:3000], config)
     try:
         relations = json.loads(response.strip())
         if isinstance(relations, list):

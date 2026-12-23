@@ -12,6 +12,7 @@ Sediments:
   5. Clear work memory
 """
 import json
+from memory.prompts_registry import t as _pt
 
 import time
 
@@ -51,6 +52,29 @@ _LESSONS_PROMPT = """你是大眼的反思助手。基于下面的任务记录�
 # 行为规则不再有"每次对话全量注入"的膨胀压力，上限改为仅防单次重复（记忆层自己查重）。
 # 保留常量名以免外部引用报错。
 _MAX_MATTERS = 15
+
+try:
+    from memory.prompts_registry import register as _reg_sd
+    _reg_sd(
+        "sediment.crystal", lambda: CRYSTAL_SEDIMENT_PROMPT,
+        title="任务收尾 · 三问压缩成晶体",
+        group="任务沉淀",
+        desc="任务结束时把整段过程压成一条晶体记忆（结论/来源/适用边界）。"
+             "这是进长时记忆的最后一道闸，写得松会存一堆废话。",
+        note="⚠ 这段里有 {task_brief} 占位符，删了就拿不到任务记录；"
+             "要写别的花括号必须双写成 {{ }}。改完下一个任务收尾生效。",
+    )
+    _reg_sd(
+        "sediment.note", lambda: SEDIMENT_PROMPT,
+        title="任务收尾 · 第一人称回顾",
+        group="任务沉淀",
+        desc="三问压缩失败时的回退路：写一段第一人称任务回顾、拆成碎片记忆。"
+             "决定任务经验以什么口吻进记忆库。",
+        note="改完下一个任务收尾生效。",
+    )
+except Exception:
+    pass
+
 
 SEDIMENT_PROMPT = """写一段第一人称的任务回顾，基于以下任务记录。只记[我]做了什么事。
 
@@ -411,12 +435,13 @@ def _build_narrative(task, dag, llm_prompt_fn=None):
     if llm_prompt_fn:
         try:
             # CMN P3: 优先走三问压缩（晶体格式）
-            prompt = CRYSTAL_SEDIMENT_PROMPT.format(task_brief=task_brief[:2000])
+            # ⚠ 页面上可改，但必须留住 {task_brief} 占位符。
+            prompt = _pt("sediment.crystal", CRYSTAL_SEDIMENT_PROMPT).format(task_brief=task_brief[:2000])
             crystal = llm_prompt_fn(prompt, "")
             if crystal and ("<<<结论>>>" in crystal or "<<<" in crystal):
                 return crystal.strip()
             # 三问压缩失败，回退到老格式
-            narrative = llm_prompt_fn(SEDIMENT_PROMPT, task_brief)
+            narrative = llm_prompt_fn(_pt("sediment.note", SEDIMENT_PROMPT), task_brief)
             import re
             fragments = re.findall(r'<<<碎片记忆>>>\s*(.*?)\s*<<<碎片记忆>>>', narrative, re.DOTALL)
             if fragments:
